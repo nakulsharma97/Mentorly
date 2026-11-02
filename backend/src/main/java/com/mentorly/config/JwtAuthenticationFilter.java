@@ -59,6 +59,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             "${app.cors.allowed-origins:http://localhost:5174,http://127.0.0.1:5174}")
     private String allowedOrigins;
 
+    /**
+     * How stale {@code last_active_at} must be before a request rewrites it.
+     * Five minutes matches the "online" window used by chat presence, so an
+     * active user still looks online while a busy client no longer issues an
+     * UPDATE per request.
+     */
+    @org.springframework.beans.factory.annotation.Value(
+            "${app.security.last-active-refresh-minutes:5}")
+    private long lastActiveRefreshMinutes;
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         return HEALTH_PATH.equals(request.getRequestURI());
@@ -107,21 +117,26 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             userDetails.getAuthorities());
                     authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authToken);
-                    // Lightweight last-active timestamp update.
+                    // Last-active timestamp, refreshed at most once per
+                    // app.security.last-active-refresh-minutes. Writing it on
+                    // every request made each authenticated call cost an extra
+                    // UPDATE; the freshness check reads the User entity this
+                    // filter already loaded, so it adds no query.
                     // Uses a direct UPDATE query instead of loading + saving the
-                    // full User entity, which avoids SELECT overhead, entity
-                    // hydration, and cascading flushes on every request.
-                    // Servlet filters run outside Spring's @Transactional proxy,
-                    // so a bare @Modifying query would fail with a
-                    // TransactionRequiredException on every request. Open the
-                    // transaction explicitly with TransactionTemplate instead.
-                    try {
-                        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
-                                userRepository.updateLastActiveAt(userEmail, OffsetDateTime.now()));
-                    } catch (Exception ex) {
-                        // A failed activity ping must never break authentication,
-                        // but it should be visible in the logs (not silently swallowed).
-                        LOG.warn("Failed to update lastActiveAt for {}", userEmail, ex);
+                    // full User entity, which avoids entity hydration and
+                    // cascading flushes. Servlet filters run outside Spring's
+                    // @Transactional proxy, so a bare @Modifying query would fail
+                    // with a TransactionRequiredException; open the transaction
+                    // explicitly with TransactionTemplate instead.
+                    if (isLastActiveStale(userDetails)) {
+                        try {
+                            new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                                    userRepository.updateLastActiveAt(userEmail, OffsetDateTime.now()));
+                        } catch (Exception ex) {
+                            // A failed activity ping must never break authentication,
+                            // but it should be visible in the logs (not silently swallowed).
+                            LOG.warn("Failed to update lastActiveAt for {}", userEmail, ex);
+                        }
                     }
                 }
             }
@@ -144,6 +159,23 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         response.getWriter().write(
                 "{\"code\":\"ACCOUNT_DISABLED\",\"message\":\"Your account has been disabled.\"}");
         response.getWriter().flush();
+    }
+
+    /**
+     * True when the account's last_active_at is old enough to be refreshed.
+     *
+     * <p>Deliberately NOT cached: the denylist lookup and the user load still run
+     * on every request, so disabling an account or revoking a token takes effect
+     * immediately. Throttling only the write keeps that guarantee intact.
+     */
+    private boolean isLastActiveStale(UserDetails userDetails) {
+        if (!(userDetails instanceof com.mentorly.user.User user)) {
+            // Unknown UserDetails implementation: keep the previous behaviour.
+            return true;
+        }
+        OffsetDateTime lastActiveAt = user.getLastActiveAt();
+        return lastActiveAt == null
+                || lastActiveAt.isBefore(OffsetDateTime.now().minusMinutes(lastActiveRefreshMinutes));
     }
 
     private String resolveAccessToken(HttpServletRequest request) {
