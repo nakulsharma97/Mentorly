@@ -73,6 +73,9 @@ class AuthRateLimitIntegrationTest {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Autowired
+    private org.springframework.security.authentication.AuthenticationManager authenticationManager;
+
     private static final String WRONG_PASSWORD = "definitely-wrong-password";
     private static final String CORRECT_PASSWORD = "Str0ngPass!23";
 
@@ -86,7 +89,7 @@ class AuthRateLimitIntegrationTest {
         for (int i = 0; i < 5; i++) {
             assertThatThrownBy(() -> authService.login(req, ip))
                     .isInstanceOf(ApiClientException.class)
-                    .hasMessageContaining("No account found");
+                    .hasMessageContaining("Email or password is incorrect.");
         }
 
         // 6th attempt: the LOGIN counter has reached the threshold → rejected.
@@ -150,7 +153,7 @@ class AuthRateLimitIntegrationTest {
         assertThatThrownBy(() -> authService.login(
                 new LoginRequest("nobody-login@example.com", WRONG_PASSWORD), ip))
                 .isInstanceOf(ApiClientException.class)
-                .hasMessageContaining("No account found");
+                .hasMessageContaining("Email or password is incorrect.");
     }
 
     /**
@@ -203,7 +206,7 @@ class AuthRateLimitIntegrationTest {
         assertThatThrownBy(() -> authService.login(
                 new LoginRequest("nobody-expired@example.com", WRONG_PASSWORD), ip))
                 .isInstanceOf(ApiClientException.class)
-                .hasMessageContaining("No account found");
+                .hasMessageContaining("Email or password is incorrect.");
 
         // …and the counter restarted from zero (1 failure in the new window).
         LoginAttempt after = loginAttemptRepository
@@ -222,7 +225,7 @@ class AuthRateLimitIntegrationTest {
             assertThatThrownBy(() -> authService.login(
                     new LoginRequest(email, WRONG_PASSWORD), ip))
                     .isInstanceOf(ApiClientException.class)
-                    .hasMessageContaining("Incorrect password");
+                    .hasMessageContaining("Email or password is incorrect.");
         }
         assertThat(currentLoginCount(ip)).isEqualTo(3);
 
@@ -267,7 +270,50 @@ class AuthRateLimitIntegrationTest {
                 .hasMessageContaining("Too many failed attempts. Try again in");
     }
 
+    /**
+     * Pins down the {@code DaoAuthenticationProvider} ordering this service now
+     * depends on: the provider checks the enabled flag BEFORE the password, so a
+     * disabled account reached with the wrong password must answer exactly like
+     * an unknown account. Only the correct password reveals ACCOUNT_DISABLED.
+     */
+    @Test
+    void disabledAccountLookAlikeAnUnknownAccountUntilThePasswordIsProven() {
+        String ip = "10.1.0.21";
+        String email = createUser("disabled-probe@example.com", "disabledprobe");
+        User disabled = userRepository.findByEmail(email).orElseThrow();
+        disabled.setEnabled(false);
+        userRepository.saveAndFlush(disabled);
+
+        ApiClientException unknown = loginError("no-such-account-xyz@example.com", WRONG_PASSWORD, ip);
+        ApiClientException disabledWrongPassword = loginError(email, WRONG_PASSWORD, ip);
+
+        // Same status, code and message — the response reveals nothing.
+        assertThat(disabledWrongPassword.getStatus()).isEqualTo(unknown.getStatus());
+        assertThat(disabledWrongPassword.getCode()).isEqualTo(unknown.getCode());
+        assertThat(disabledWrongPassword.getMessage()).isEqualTo(unknown.getMessage());
+        assertThat(unknown.getCode()).isEqualTo("INVALID_CREDENTIALS");
+
+        // With the right password the user has proven ownership, so the specific
+        // message is allowed.
+        ApiClientException disabledRightPassword = loginError(email, CORRECT_PASSWORD, ip);
+        assertThat(disabledRightPassword.getCode()).isEqualTo("ACCOUNT_DISABLED");
+
+        // Direct evidence for the ordering claim: Spring's provider raises
+        // DisabledException for a disabled account even when the password is
+        // wrong, which is why AuthService re-checks the password itself.
+        assertThatThrownBy(() -> authenticationManager.authenticate(
+                new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                        email, WRONG_PASSWORD)))
+                .isInstanceOf(org.springframework.security.authentication.DisabledException.class);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    private ApiClientException loginError(String email, String password, String ip) {
+        return org.assertj.core.api.Assertions.catchThrowableOfType(
+                () -> authService.login(new LoginRequest(email, password), ip),
+                ApiClientException.class);
+    }
 
     private void seedLoginCounter(String ip, int count, OffsetDateTime lastAttemptAt,
                                   OffsetDateTime blockedUntil) {

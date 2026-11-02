@@ -88,6 +88,14 @@ public class AuthService {
     private final org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     /**
+     * Throwaway bcrypt hash used to equalise the response time of an unknown
+     * account with that of a wrong password. Lazily created from the configured
+     * encoder so the cost factor always matches; volatile because it is read on
+     * every failed login from any request thread.
+     */
+    private volatile String dummyPasswordHash;
+
+    /**
      * Validate signup request without creating the account.
      * Used by the OTP flow to validate before sending OTP.
      */
@@ -304,34 +312,35 @@ public class AuthService {
                 : userRepository.findByUsernameLower(normalizedUsername).orElse(null);
 
         if (user == null) {
-            if (clientIp != null && !clientIp.isBlank()) {
-                attemptRecorder.recordFailedLogin(clientIp, isEmail ? normalizedEmail : normalizedUsername);
-            }
-            // Same 401 as a wrong password — keeps account existence
-            // enumeration as hard as possible while still being actionable.
-            throw new ApiClientException(HttpStatus.UNAUTHORIZED, "ACCOUNT_NOT_FOUND",
-                    "No account found.", false);
+            // Burn the same bcrypt work a real password check performs: without
+            // it, an unknown account answers measurably faster than a wrong
+            // password, which is enough to enumerate registered emails.
+            burnPasswordComparison(req.password());
+            recordFailedLogin(clientIp, isEmail ? normalizedEmail : normalizedUsername);
+            throw invalidCredentials();
         }
 
         try {
             authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(user.getEmail(), req.password()));
         } catch (DisabledException ex) {
-            if (clientIp != null && !clientIp.isBlank()) {
-                attemptRecorder.recordFailedLogin(clientIp, user.getEmail());
+            // DaoAuthenticationProvider runs its PRE-authentication checks (the
+            // enabled flag, locks, expiry) before it compares the password, so
+            // taking this branch at face value would tell anyone that the
+            // account exists and is disabled. Verify the password here instead:
+            // a wrong password gets the same generic answer as an unknown
+            // account, and only a proven password earns ACCOUNT_DISABLED.
+            if (!passwordMatches(req.password(), user)) {
+                recordFailedLogin(clientIp, user.getEmail());
+                throw invalidCredentials();
             }
             throw new ApiClientException(HttpStatus.UNAUTHORIZED, "ACCOUNT_DISABLED",
                     "Your account has been disabled. Please contact support.", false);
         } catch (BadCredentialsException ex) {
-            if (clientIp != null && !clientIp.isBlank()) {
-                attemptRecorder.recordFailedLogin(clientIp, user.getEmail());
-            }
-            throw new ApiClientException(HttpStatus.UNAUTHORIZED, "INVALID_PASSWORD",
-                    "Incorrect password.", false);
+            recordFailedLogin(clientIp, user.getEmail());
+            throw invalidCredentials();
         } catch (AuthenticationException ex) {
-            if (clientIp != null && !clientIp.isBlank()) {
-                attemptRecorder.recordFailedLogin(clientIp, user.getEmail());
-            }
+            recordFailedLogin(clientIp, user.getEmail());
             throw ex;
         }
 
@@ -353,6 +362,60 @@ public class AuthService {
         recordAuthEvent("LOGIN", user);
         return new AuthResponse(token, refreshToken, user.getEmail(), user.getRole().name(),
                 user.getDisplayUsername(), user.isProfileCompleted());
+    }
+
+    /**
+     * The single 401 used for both "no such account" and "wrong password".
+     * Returning the same status, code and message for both cases is what makes
+     * account enumeration through the login form impractical.
+     */
+    private static ApiClientException invalidCredentials() {
+        return new ApiClientException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS",
+                "Email or password is incorrect.", false);
+    }
+
+    /** Records a failed attempt for the IP (per-IP brute-force counters). */
+    private void recordFailedLogin(String clientIp, String identifier) {
+        if (clientIp != null && !clientIp.isBlank()) {
+            attemptRecorder.recordFailedLogin(clientIp, identifier);
+        }
+    }
+
+    /**
+     * Constant-ish-time password check against a stored hash. Accounts created
+     * through an OAuth provider have no local password, so there is nothing to
+     * match and they can never prove ownership this way.
+     */
+    private boolean passwordMatches(String rawPassword, User user) {
+        String storedHash = user.getPasswordHash();
+        if (rawPassword == null || storedHash == null || storedHash.isBlank()) {
+            return false;
+        }
+        try {
+            return passwordEncoder.matches(rawPassword, storedHash);
+        } catch (IllegalArgumentException ex) {
+            // Malformed/legacy hash in the row: treat as "no match", never 500.
+            return false;
+        }
+    }
+
+    /**
+     * Runs one bcrypt comparison against a throwaway hash so an unknown account
+     * costs the same as a wrong password. The hash is produced by the configured
+     * encoder (same cost factor) and generated once. Failures are swallowed:
+     * timing equalisation must never turn a 401 into a 500.
+     */
+    private void burnPasswordComparison(String rawPassword) {
+        try {
+            String hash = dummyPasswordHash;
+            if (hash == null) {
+                hash = passwordEncoder.encode(UUID.randomUUID().toString());
+                dummyPasswordHash = hash;
+            }
+            passwordEncoder.matches(rawPassword == null ? "" : rawPassword, hash);
+        } catch (RuntimeException ex) {
+            LOG.debug("Could not run the dummy password comparison", ex);
+        }
     }
 
     /**

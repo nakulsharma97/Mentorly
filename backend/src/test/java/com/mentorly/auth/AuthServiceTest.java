@@ -42,7 +42,8 @@ import static org.mockito.Mockito.when;
  *   <li>Duplicate emails → HTTP 409 with a friendly message</li>
  *   <li>Duplicate usernames are rejected case-insensitively (Nakul == nakul) → 409</li>
  *   <li>Login works with either an email or a username</li>
- *   <li>Generic, non-enumerating error messages ("No account found." / "Incorrect password.")</li>
+ *   <li>One generic 401 (INVALID_CREDENTIALS) for both unknown accounts and wrong
+ *       passwords, and ACCOUNT_DISABLED only after the password was proven</li>
  *   <li>Display case of the username is preserved while uniqueness is enforced
  *       against the normalized lowercase copy</li>
  * </ul>
@@ -225,43 +226,83 @@ class AuthServiceTest {
     }
 
     @Test
-    void loginUnknownAccountReturnsGenericNoAccountFound() {
+    void loginUnknownAccountReturnsGenericInvalidCredentials() {
         when(userRepository.findByUsernameLower("ghost")).thenReturn(Optional.empty());
+        // The dummy comparison must still run, or an unknown account answers
+        // measurably faster than a wrong password.
+        when(passwordEncoder.encode(any())).thenReturn("$2a$10$dummydummydummydummydummydummydummydummydummydummy");
+        when(passwordEncoder.matches(any(), any())).thenReturn(false);
 
         ApiClientException ex = assertThrows(ApiClientException.class,
                 () -> authService.login(new LoginRequest("ghost", "pw"), null));
 
         assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
-        assertEquals("No account found.", ex.getMessage());
+        assertEquals("INVALID_CREDENTIALS", ex.getCode());
+        assertEquals("Email or password is incorrect.", ex.getMessage());
+        verify(passwordEncoder).matches(org.mockito.ArgumentMatchers.eq("pw"),
+                org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
-    void loginWrongPasswordReturnsIncorrectPassword() {
+    void loginUnknownAccountAndWrongPasswordAreIndistinguishable() {
+        when(userRepository.findByUsernameLower("ghost")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(any())).thenReturn("$2a$10$dummydummydummydummydummydummydummydummydummydummy");
+        when(passwordEncoder.matches(any(), any())).thenReturn(false);
+
+        ApiClientException unknown = assertThrows(ApiClientException.class,
+                () -> authService.login(new LoginRequest("ghost", "pw"), null));
+
         User user = user("nakul123");
         when(userRepository.findByEmail("nakul@gmail.com")).thenReturn(Optional.of(user));
         when(authenticationManager.authenticate(any()))
                 .thenThrow(new BadCredentialsException("bad password"));
 
+        ApiClientException wrongPassword = assertThrows(ApiClientException.class,
+                () -> authService.login(new LoginRequest("nakul@gmail.com", "wrong"), null));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, wrongPassword.getStatus());
+        assertEquals(unknown.getStatus(), wrongPassword.getStatus());
+        assertEquals(unknown.getCode(), wrongPassword.getCode());
+        assertEquals(unknown.getMessage(), wrongPassword.getMessage());
+    }
+
+    @Test
+    void loginDisabledAccountWithCorrectPasswordReportsAccountDisabled() {
+        User user = user("nakul123");
+        user.setEnabled(false);
+        user.setPasswordHash("$2a$10$storedstoredstoredstoredstoredstoredstoredstoredstored");
+        when(userRepository.findByEmail("nakul@gmail.com")).thenReturn(Optional.of(user));
+        when(authenticationManager.authenticate(any()))
+                .thenThrow(new DisabledException("disabled"));
+        when(passwordEncoder.matches("pw2", user.getPasswordHash())).thenReturn(true);
+
+        ApiClientException ex = assertThrows(ApiClientException.class,
+                () -> authService.login(new LoginRequest("nakul@gmail.com", "pw2"), null));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
+        assertEquals("ACCOUNT_DISABLED", ex.getCode());
+        assertEquals("Your account has been disabled. Please contact support.", ex.getMessage());
+    }
+
+    @Test
+    void loginDisabledAccountWithWrongPasswordShowsTheGenericError() {
+        // DaoAuthenticationProvider raises DisabledException before comparing the
+        // password, so this is the case that would otherwise leak "this account
+        // exists and is disabled" to someone guessing passwords.
+        User user = user("nakul123");
+        user.setEnabled(false);
+        user.setPasswordHash("$2a$10$storedstoredstoredstoredstoredstoredstoredstoredstored");
+        when(userRepository.findByEmail("nakul@gmail.com")).thenReturn(Optional.of(user));
+        when(authenticationManager.authenticate(any()))
+                .thenThrow(new DisabledException("disabled"));
+        when(passwordEncoder.matches("wrong", user.getPasswordHash())).thenReturn(false);
+
         ApiClientException ex = assertThrows(ApiClientException.class,
                 () -> authService.login(new LoginRequest("nakul@gmail.com", "wrong"), null));
 
         assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
-        assertEquals("Incorrect password.", ex.getMessage());
-    }
-
-    @Test
-    void loginDisabledAccountReturnsClearMessage() {
-        User user = user("nakul123");
-        user.setEnabled(false);
-        when(userRepository.findByEmail("nakul@gmail.com")).thenReturn(Optional.of(user));
-        when(authenticationManager.authenticate(any()))
-                .thenThrow(new DisabledException("disabled"));
-
-        ApiClientException ex = assertThrows(ApiClientException.class,
-                () -> authService.login(new LoginRequest("nakul@gmail.com", "pw"), null));
-
-        assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
-        assertEquals("Your account has been disabled. Please contact support.", ex.getMessage());
+        assertEquals("INVALID_CREDENTIALS", ex.getCode());
+        assertEquals("Email or password is incorrect.", ex.getMessage());
     }
 
     // ── OAuth signup role (mentor intent from the signup form) ─────────────
