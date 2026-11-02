@@ -1,5 +1,6 @@
 package com.mentorly.booking;
 
+import com.mentorly.booking.dto.BookingListItemResponse;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.ApiClientException;
 import com.mentorly.common.ProfileCompletionGuard;
@@ -52,21 +53,24 @@ public class BookingController {
         private final ProfileCompletionGuard profileCompletionGuard;
 
         @GetMapping
-        public ApiResponse<Page<Booking>> list(
+        public ApiResponse<Page<BookingListItemResponse>> list(
                         @AuthenticationPrincipal User currentUser,
                         @RequestParam(defaultValue = "0") int page,
                         @RequestParam(defaultValue = "20") int size) {
                 Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 100)));
+                Page<Booking> bookings;
                 if (currentUser.getRole() == UserRole.ADMIN) {
-                        return new ApiResponse<>("Bookings fetched",
-                                        bookingRepository.findAll(pageable));
+                        bookings = bookingRepository.findAll(pageable);
+                } else if (currentUser.getRole() == UserRole.MENTOR) {
+                        bookings = bookingRepository.findBySessionMentorId(currentUser.getId(), pageable);
+                } else {
+                        bookings = bookingRepository.findByLearnerIdOrderByCreatedAtDesc(
+                                        currentUser.getId(), pageable);
                 }
-                if (currentUser.getRole() == UserRole.MENTOR) {
-                        return new ApiResponse<>("Bookings fetched",
-                                        bookingRepository.findBySessionMentorId(currentUser.getId(), pageable));
-                }
+                // A read model instead of the entity: the list must not ship
+                // learner/mentor contact columns or payment gateway internals.
                 return new ApiResponse<>("Bookings fetched",
-                                bookingRepository.findByLearnerIdOrderByCreatedAtDesc(currentUser.getId(), pageable));
+                                bookings.map(booking -> BookingListItemResponse.from(booking, currentUser)));
         }
 
         @PostMapping
