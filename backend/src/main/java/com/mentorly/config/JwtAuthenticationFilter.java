@@ -38,6 +38,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final String HEALTH_PATH = "/api/v1/health";
 
+    /** Methods that cannot change server state; a missing Origin is fine on these. */
+    private static final java.util.Set<String> SAFE_METHODS =
+            java.util.Set.of("GET", "HEAD", "OPTIONS");
+
     private final JwtService jwtService;
     private final AccessTokenDenylistRepository accessTokenDenylistRepository;
     private final UserDetailsService userDetailsService;
@@ -164,18 +168,39 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     /**
      * CSRF mitigation for the cookie fallback path. The access_token cookie is
-     * only honored when the request is same-origin: either no Origin header is
-     * present (WebSocket upgrades, non-browser clients, same-origin navigations)
-     * or the Origin matches the configured CORS allowlist. A cross-site request
-     * (attacker page triggering a form/multipart upload) carries a foreign
-     * Origin, so the cookie is ignored and the request stays unauthenticated.
+     * only honored when the request is same-origin, decided by the Origin header
+     * matching the configured allowlist.
+     *
+     * <p>A MISSING Origin is only acceptable on safe requests. Browsers attach
+     * Origin to every cross-site state-changing request, so absence on a
+     * POST/PUT/PATCH/DELETE is not evidence of same-origin — treating it as such
+     * would let a sandboxed/non-browser client replay the cookie. For those
+     * methods the Referer is used as a second, equally checked source of truth;
+     * when neither header proves the origin, the cookie is ignored. GET, HEAD and
+     * OPTIONS keep working without either header (navigations, the WebSocket
+     * upgrade, non-browser read clients). Bearer-authenticated requests never
+     * reach this method, so header-based clients are unaffected.
      */
     private boolean isCookieOriginTrusted(HttpServletRequest request) {
         String origin = request.getHeader("Origin");
-        if (origin == null || origin.isBlank()) {
+        if (origin != null && !origin.isBlank()) {
+            return isAllowedOrigin(origin);
+        }
+
+        if (SAFE_METHODS.contains(request.getMethod().toUpperCase(java.util.Locale.ROOT))) {
+            // Navigations and the WebSocket upgrade (a GET) arrive without an
+            // Origin header; reads are not state-changing, so the cookie stands.
             return true;
         }
-        if (allowedOrigins == null || allowedOrigins.isBlank()) {
+
+        // State-changing request without Origin: require the Referer to prove the
+        // origin explicitly. Absent/unparsable/foreign Referer → not trusted.
+        return isAllowedOrigin(originOf(request.getHeader("Referer")));
+    }
+
+    /** True when {@code origin} (scheme://host[:port]) is in the CORS allowlist. */
+    private boolean isAllowedOrigin(String origin) {
+        if (origin == null || origin.isBlank() || allowedOrigins == null || allowedOrigins.isBlank()) {
             return false;
         }
         String normalized = origin.trim().toLowerCase(java.util.Locale.ROOT);
@@ -186,6 +211,34 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
         }
         return false;
+    }
+
+    /**
+     * Reduces a Referer URL to {@code scheme://host[:port]} in the same shape as
+     * an Origin header (a URL parser is used so a crafted path/query can never be
+     * mistaken for a host). Returns {@code null} when it cannot be parsed.
+     */
+    private static String originOf(String referer) {
+        if (referer == null || referer.isBlank()) {
+            return null;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(referer.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) {
+                return null;
+            }
+            int port = uri.getPort();
+            boolean defaultPort = port == -1
+                    || ("http".equalsIgnoreCase(scheme) && port == 80)
+                    || ("https".equalsIgnoreCase(scheme) && port == 443);
+            String base = scheme.toLowerCase(java.util.Locale.ROOT) + "://"
+                    + host.toLowerCase(java.util.Locale.ROOT);
+            return defaultPort ? base : base + ":" + port;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     private String resolveTokenFromCookie(HttpServletRequest request) {
