@@ -61,6 +61,9 @@ class AuthServiceTest {
     private AuthenticationManager authenticationManager;
 
     @Mock
+    private AccountLoginThrottle accountLoginThrottle;
+
+    @Mock
     private JwtService jwtService;
 
     @Mock

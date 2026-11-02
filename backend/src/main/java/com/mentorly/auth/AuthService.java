@@ -84,6 +84,7 @@ public class AuthService {
     private final MeterRegistry meterRegistry;
     private final LoginAttemptRepository loginAttemptRepository;
     private final AuthAttemptRecorder attemptRecorder;
+    private final AccountLoginThrottle accountLoginThrottle;
     private final AuditLogService auditLogService;
     private final org.springframework.transaction.PlatformTransactionManager transactionManager;
 
@@ -311,12 +312,27 @@ public class AuthService {
                 ? userRepository.findByEmail(normalizedEmail).orElse(null)
                 : userRepository.findByUsernameLower(normalizedUsername).orElse(null);
 
+        // Per-ACCOUNT throttle, independent of the per-IP counter above: an
+        // attacker rotating IPs still cannot keep guessing one account. The key
+        // is the account id once the identifier resolves (so email and username
+        // share one bucket) and the normalized identifier otherwise, so an
+        // unknown account is throttled exactly like a real one.
+        String accountKey = accountLoginThrottle.keyFor(
+                user, isEmail ? normalizedEmail : normalizedUsername);
+        if (accountLoginThrottle.isLocked(accountKey)) {
+            LOG.warn("Account login throttled: key={}", accountKey);
+            incrementCounter("auth.login.failed", "reason", "account_locked");
+            // Same generic answer as a wrong password: being throttled must not
+            // tell anyone that this account exists.
+            throw invalidCredentials();
+        }
+
         if (user == null) {
             // Burn the same bcrypt work a real password check performs: without
             // it, an unknown account answers measurably faster than a wrong
             // password, which is enough to enumerate registered emails.
             burnPasswordComparison(req.password());
-            recordFailedLogin(clientIp, isEmail ? normalizedEmail : normalizedUsername);
+            recordLoginFailure(clientIp, isEmail ? normalizedEmail : normalizedUsername, accountKey);
             throw invalidCredentials();
         }
 
@@ -331,16 +347,16 @@ public class AuthService {
             // a wrong password gets the same generic answer as an unknown
             // account, and only a proven password earns ACCOUNT_DISABLED.
             if (!passwordMatches(req.password(), user)) {
-                recordFailedLogin(clientIp, user.getEmail());
+                recordLoginFailure(clientIp, user.getEmail(), accountKey);
                 throw invalidCredentials();
             }
             throw new ApiClientException(HttpStatus.UNAUTHORIZED, "ACCOUNT_DISABLED",
                     "Your account has been disabled. Please contact support.", false);
         } catch (BadCredentialsException ex) {
-            recordFailedLogin(clientIp, user.getEmail());
+            recordLoginFailure(clientIp, user.getEmail(), accountKey);
             throw invalidCredentials();
         } catch (AuthenticationException ex) {
-            recordFailedLogin(clientIp, user.getEmail());
+            recordLoginFailure(clientIp, user.getEmail(), accountKey);
             throw ex;
         }
 
@@ -353,6 +369,9 @@ public class AuthService {
         if (clientIp != null && !clientIp.isBlank()) {
             attemptRecorder.resetLoginAttempts(clientIp);
         }
+        // Ownership is proven: forget the account-level failures too, so a user
+        // who mistyped their way to the threshold starts clean.
+        accountLoginThrottle.reset(accountKey);
 
         String tokenId = UUID.randomUUID().toString();
         String token = jwtService.generateToken(user, tokenId);
@@ -372,6 +391,15 @@ public class AuthService {
     private static ApiClientException invalidCredentials() {
         return new ApiClientException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS",
                 "Email or password is incorrect.", false);
+    }
+
+    /**
+     * Records one failed credential check against BOTH brute-force buckets: the
+     * per-IP counter and the per-account throttle.
+     */
+    private void recordLoginFailure(String clientIp, String identifier, String accountKey) {
+        recordFailedLogin(clientIp, identifier);
+        accountLoginThrottle.recordFailure(accountKey);
     }
 
     /** Records a failed attempt for the IP (per-IP brute-force counters). */
