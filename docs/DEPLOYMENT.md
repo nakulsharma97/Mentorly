@@ -53,16 +53,27 @@ Ensure all Flyway migrations are applied:
 
 ```bash
 # Check migration status (migrations run automatically on app start)
-# Expected migrations: V1-V15 completed
+# Expected migrations: V1-V82 completed (83 files; V8.1 sits between V8 and V9)
 ```
 
-Current migrations:
+Migration history (earliest entries):
 
 - V1-V11: Core schema
 - V12: Booking cancel reason
 - V13: Auth sessions and payment idempotency
 - V14: Booking idempotency keys
 - V15: Audit logs
+
+Later migrations cover meeting integration, reports/moderation, the notification broadcast
+center, demo-data purge, profile completion, username uniqueness, mentor verification,
+learning paths, learner dashboard, daily tasks, session visibility, email-verification OTP,
+wallet top-ups/withdrawals, Razorpay accounts and payouts, webhook events, the Google
+Calendar token, site reviews, user soft deletion and per-account login throttling. The
+authoritative list is the directory itself:
+
+```bash
+ls backend/src/main/resources/db/migration | sort -V | tail -5
+```
 
 ### 5. API Endpoint Validation
 

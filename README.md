@@ -185,7 +185,7 @@ Mentorly/
 │   ├── src/main/java/com/mentorly/  #   domain packages (see below)
 │   ├── src/main/resources/
 │   │   ├── application*.yml          #   profile-based config (dev/prod/staging…)
-│   │   └── db/migration/             #   Flyway migrations (V1…V64)
+│   │   └── db/migration/             #   Flyway migrations (V1…V82)
 │   ├── src/test/                     #   Mockito + integration tests
 │   ├── pom.xml                       #   Maven build, JaCoCo, OWASP, checkstyle, PMD
 │   ├── Dockerfile
@@ -350,7 +350,7 @@ frontend/src/
 
 ## Database schema & ER diagram
 
-The database is **MySQL 8**, managed exclusively through **Flyway migrations** (`backend/src/main/resources/db/migration`, `V1__init.sql` → `V64__drop_referral_system.sql`). Core tables:
+The database is **MySQL 8**, managed exclusively through **Flyway migrations** (`backend/src/main/resources/db/migration`, `V1__init.sql` → `V82__account_login_attempts.sql`). Core tables:
 
 ```mermaid
 erDiagram
@@ -433,7 +433,8 @@ erDiagram
 
 - Location: `backend/src/main/resources/db/migration`
 - Naming: `V<number>__<short_description>.sql`
-- Migration count: **64** (`V1` initial schema → `V64` dropping the legacy referral system)
+- Migration count: **83 files**, versions `V1` → `V82` (all integer versions 1–82 are present, plus one
+  fractional `V8.1__trust_safety_booking_upgrades.sql`, which Flyway applies between `V8` and `V9`)
 - Notable migrations:
   - `V1__init.sql` — core `users`, `skills`, `sessions`, `bookings`, `payments`
   - `V8__Add_Google_Meet_Integration.sql` — Meet/calendar fields
@@ -442,6 +443,15 @@ erDiagram
   - `V50__purge_seeded_demo_data.sql` — removes dev seed data in prod/staging
   - `V55__profile_completion_flow.sql`, `V56__username_lowercase_unique.sql`, `V57__mentor_verification_status.sql`
   - `V61–V63` — learning paths, learner dashboard, daily tasks
+  - `V65__session_public_private.sql` — public/private 1:1 session visibility
+  - `V66__email_verification_otp.sql` — `users.email_verified`
+  - `V67–V77` — mentor Connect accounts, dual completion confirmation, wallet top-ups/withdrawals,
+    Razorpay linked accounts, webhook events, payment unique constraints, gateway-neutral naming
+  - `V78__razorpay_payout_enhancements.sql` — payout reference ids
+  - `V79__google_calendar_token.sql` — persisted org-wide Google Calendar token
+  - `V80__site_reviews.sql` — admin-moderated site reviews
+  - `V81__user_soft_delete.sql` — `users.deleted_at` (soft delete)
+  - `V82__account_login_attempts.sql` — per-account failed-login throttling
 
 **Rules**
 - Every schema change requires a new migration file.

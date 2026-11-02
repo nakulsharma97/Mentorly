@@ -180,7 +180,7 @@ git push origin main
    | Stripe / Razorpay / Google / GitHub / Sentry / Mail | blank chhod do, baad me |
 
 5. **Create** → pehla build shuru. Backend ka Maven build ~5–10 min leta hai (pehli baar), frontend ~3–5 min.
-6. Backend boot par **Flyway 79 migrations** chalayega (1–2 min). Uske baad `AdminDataInitializer` aapka admin user bana dega.
+6. Backend boot par **Flyway 83 migrations** chalayega (1–2 min). Uske baad `AdminDataInitializer` aapka admin user bana dega.
 7. Dono services `Live` hone par URL copy karo:
 
    ```
