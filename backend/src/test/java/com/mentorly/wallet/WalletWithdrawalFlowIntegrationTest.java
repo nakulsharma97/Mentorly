@@ -80,6 +80,12 @@ class WalletWithdrawalFlowIntegrationTest {
     private WalletService walletService;
 
     @Autowired
+    private PayoutReversalService payoutReversalService;
+
+    @Autowired
+    private WalletLedgerIntegrityService ledgerIntegrityService;
+
+    @Autowired
     private WalletLedgerEntryRepository ledgerRepository;
 
     @Autowired
@@ -229,6 +235,40 @@ class WalletWithdrawalFlowIntegrationTest {
         assertEquals(1, withdrawalEntries(mentor).size());
         assertEquals(0, new BigDecimal("40.00").compareTo(walletService.balance(mentor).balance()),
                 "the wallet must never go negative");
+    }
+
+    // ── reversal racing another wallet write ────────────────────────────
+
+    @Test
+    void reversalRacingACreditStillProducesOneConsistentLedgerChain() throws Exception {
+        when(stripeConnectService.transferToMentor(any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    gatewayCalls.incrementAndGet();
+                    throw new IllegalStateException("Payout transfer failed: read timed out",
+                            new SocketTimeoutException("read timed out"));
+                });
+        assertThrowsIllegalState(() -> walletService.withdraw(mentor,
+                new WalletService.WithdrawRequest(new BigDecimal("30.00"), "test", "stripe"),
+                "reversal-race-key"));
+        WalletLedgerEntry payout = withdrawalEntry(mentor);
+        assertEquals(PayoutStatus.PENDING, payout.getPayoutStatus());
+
+        List<Throwable> failures = runConcurrently(2, index -> {
+            if (index == 0) {
+                payoutReversalService.reverseFailedPayout(payout.getId(),
+                        "Reversal for failed payout (transfer: trf_test)");
+            } else {
+                walletService.addEntry(mentor, new WalletService.WalletEntryRequest(
+                        WalletTransactionType.CREDIT, new BigDecimal("10.00"),
+                        "INR", "concurrent credit", null, null));
+            }
+        });
+
+        assertTrue(failures.isEmpty(), "no wallet write may fail: " + failures);
+        assertEquals(1, reversals(payout.getId()).size(), "exactly one reversal");
+        assertEquals(0, new BigDecimal("110.00").compareTo(walletService.balance(mentor).balance()));
+        assertTrue(ledgerIntegrityService.reconcileUser(mentor.getId()).valid(),
+                "balance_after chain must stay consistent under the race");
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
