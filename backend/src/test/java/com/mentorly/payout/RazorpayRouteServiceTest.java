@@ -3,6 +3,7 @@ package com.mentorly.payout;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.wallet.PayoutReversalService;
+import com.mentorly.wallet.PayoutStatus;
 import com.mentorly.wallet.WalletLedgerEntry;
 import com.mentorly.wallet.WalletLedgerEntryRepository;
 import com.razorpay.RazorpayClient;
@@ -26,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -91,7 +93,74 @@ class RazorpayRouteServiceTest {
                 "a retry of the same ledger entry must reuse the identical key");
     }
 
+    // ── transfer webhooks ─────────────────────────────────────────────
+
+    @Test
+    void handleTransferPaidMarksEntryCompleted() {
+        WalletLedgerEntry entry = withdrawalEntry(200L);
+        entry.setGatewayTransferId("trf_paid");
+        entry.setPayoutStatus(PayoutStatus.PROCESSING);
+        when(ledgerRepository.findByGatewayTransferId("trf_paid")).thenReturn(Optional.of(entry));
+
+        service.handleTransferPaid(event("trf_paid"));
+
+        assertEquals(PayoutStatus.COMPLETED, entry.getPayoutStatus());
+        verify(ledgerRepository).save(entry);
+    }
+
+    @Test
+    void duplicateTransferPaidIsIgnored() {
+        WalletLedgerEntry entry = withdrawalEntry(201L);
+        entry.setGatewayTransferId("trf_paid_twice");
+        entry.setPayoutStatus(PayoutStatus.COMPLETED);
+        when(ledgerRepository.findByGatewayTransferId("trf_paid_twice")).thenReturn(Optional.of(entry));
+
+        service.handleTransferPaid(event("trf_paid_twice"));
+
+        verify(ledgerRepository, times(0)).save(any());
+    }
+
+    @Test
+    void handleTransferFailedReversesOnce() {
+        WalletLedgerEntry entry = withdrawalEntry(300L);
+        entry.setGatewayTransferId("trf_failed");
+        entry.setPayoutStatus(PayoutStatus.PROCESSING);
+        when(ledgerRepository.findByGatewayTransferId("trf_failed")).thenReturn(Optional.of(entry));
+
+        service.handleTransferFailed(event("trf_failed"));
+
+        verify(payoutReversalService).reverseFailedPayout(eq(300L),
+                eq("Reversal for failed Razorpay payout (transfer: trf_failed)"));
+    }
+
+    @Test
+    void duplicateTransferFailedIsIgnored() {
+        WalletLedgerEntry entry = withdrawalEntry(301L);
+        entry.setGatewayTransferId("trf_failed_twice");
+        entry.setPayoutStatus(PayoutStatus.FAILED);
+        when(ledgerRepository.findByGatewayTransferId("trf_failed_twice")).thenReturn(Optional.of(entry));
+
+        service.handleTransferFailed(event("trf_failed_twice"));
+
+        verify(payoutReversalService, times(0)).reverseFailedPayout(any(), any());
+    }
+
+    @Test
+    void webhookForUnknownTransferIdIsIgnored() {
+        when(ledgerRepository.findByGatewayTransferId("trf_unknown")).thenReturn(Optional.empty());
+
+        service.handleTransferPaid(event("trf_unknown"));
+        service.handleTransferFailed(event("trf_unknown"));
+
+        verify(ledgerRepository, times(0)).save(any());
+        verify(payoutReversalService, times(0)).reverseFailedPayout(any(), any());
+    }
+
     // ── helpers ────────────────────────────────────────────────────────
+
+    private static Map<String, Object> event(String transferId) {
+        return Map.of("id", transferId, "entity", "transfer");
+    }
 
     private void stubSdk() throws Exception {
         razorpayClient = spy(new RazorpayClient("rzp_test_key", "rzp_test_secret"));
