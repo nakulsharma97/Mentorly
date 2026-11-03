@@ -33,6 +33,15 @@ public class RazorpayRouteService {
     private static final String DEFAULT_KEY_PLACEHOLDER = "rzp_test_xxxxxxxxxxxx";
     private static final String DEFAULT_SECRET_PLACEHOLDER = "rzp_test_secret";
 
+    /**
+     * Razorpay's Java SDK exposes idempotency only as a client-global header
+     * ({@code RazorpayClient#addHeaders}), which is stored in a static map.
+     * Serializing the header write and the transfer call keeps two concurrent
+     * payouts from attaching each other's idempotency key.
+     * See https://razorpay.com/docs/api/payments/route/direct-transfers-idempotent-request
+     */
+    private static final Object TRANSFER_IDEMPOTENCY_LOCK = new Object();
+
     private final RazorpayLinkedAccountRepository linkedAccountRepository;
     private final UserRepository userRepository;
     private final WalletLedgerEntryRepository ledgerRepository;
@@ -344,7 +353,12 @@ public class RazorpayRouteService {
                     .put("mentor_id", String.valueOf(mentor.getId()))
                     .put("mentorly_withdrawal", "true"));
 
-            com.razorpay.Transfer transfer = razorpayClient.transfers.create(transferRequest);
+            com.razorpay.Transfer transfer;
+            synchronized (TRANSFER_IDEMPOTENCY_LOCK) {
+                razorpayClient.addHeaders(Map.of("X-Transfer-Idempotency",
+                        transferIdempotencyKey(ledgerEntry.getId())));
+                transfer = razorpayClient.transfers.create(transferRequest);
+            }
             String transferId = transfer.get("id");
 
             ledgerEntry.setGatewayTransferId(transferId);
@@ -360,6 +374,16 @@ public class RazorpayRouteService {
                     mentor.getId(), amount, e.getMessage(), e);
             throw new IllegalStateException("Payout transfer failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Stable gateway-level idempotency key for a withdrawal.
+     *
+     * <p>Razorpay requires 4-36 characters from {@code [A-Za-z0-9-_ ]}; the
+     * ledger entry id is stable across retries of the same reservation.</p>
+     */
+    static String transferIdempotencyKey(Long ledgerEntryId) {
+        return "mentorly-payout-" + ledgerEntryId;
     }
 
     /**
