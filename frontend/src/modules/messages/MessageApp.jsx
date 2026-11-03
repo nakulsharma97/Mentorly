@@ -557,20 +557,49 @@ export default function MessageApp({
       return;
     }
     if (action === "complete" && selConv?.kind === "booking") {
+      // "Mark complete" is a completion CONFIRMATION: the booking only
+      // completes (and the mentor is only paid) once both the learner and the
+      // mentor confirm. A participant can no longer complete it unilaterally.
       client
-        .post(`/api/v1/bookings/${selConv.convId}/complete`)
+        .post(`/api/v1/bookings/${selConv.convId}/confirm-completion`)
         .then(() => {
           notify?.({
             type: "success",
-            title: "Session completed",
-            message: "Booking has been marked as complete.",
+            title: "Completion confirmed",
+            message:
+              "Thanks — the session completes once both sides confirm it.",
           });
           load();
         })
         .catch(() => {
           notify?.({
             type: "error",
-            title: "Unable to complete",
+            title: "Unable to confirm",
+            message: "Please try again.",
+          });
+        });
+      return;
+    }
+    if (action === "dispute" && selConv?.kind === "booking") {
+      // eslint-disable-next-line no-alert
+      const reason = window.prompt("Please explain why this session did not happen");
+      if (reason === null) return;
+      client
+        .post(`/api/v1/bookings/${selConv.convId}/dispute-completion`, {
+          reason: reason.trim(),
+        })
+        .then(() => {
+          notify?.({
+            type: "info",
+            title: "Dispute filed",
+            message: "An admin will review this session.",
+          });
+          load();
+        })
+        .catch(() => {
+          notify?.({
+            type: "error",
+            title: "Unable to file dispute",
             message: "Please try again.",
           });
         });

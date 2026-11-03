@@ -335,10 +335,12 @@ class BookingControllerIntegrationTest {
         Booking booking = buildBooking(700L, LEARNER, MENTOR, BookingStatus.IN_PROGRESS);
         when(bookingLifecycleService.completeBooking(700L, MENTOR)).thenReturn(booking);
 
+        // A participant's call only records their confirmation — the response
+        // keeps the booking IN_PROGRESS.
         mockMvc.perform(post("/api/v1/bookings/700/complete")
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.message").value("Booking completed"))
+                .andExpect(jsonPath("$.message").value("Completion recorded"))
                 .andExpect(jsonPath("$.data.bookingStatus").value("IN_PROGRESS"));
     }
 

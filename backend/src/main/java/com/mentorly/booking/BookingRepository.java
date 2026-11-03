@@ -81,6 +81,16 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
         List<Booking> findBySessionMentorIdAndBookingStatus(Long mentorId, BookingStatus status);
 
+        /**
+         * Load a booking with a pessimistic write lock so concurrent state
+         * transitions (accept / cancel / confirm / complete, and anything that
+         * releases or refunds escrow) serialize on the booking row instead of
+         * overwriting each other.
+         */
+        @Lock(LockModeType.PESSIMISTIC_WRITE)
+        @Query("SELECT b FROM Booking b WHERE b.id = :id")
+        java.util.Optional<Booking> findByIdWithLock(@Param("id") Long id);
+
         @Lock(LockModeType.PESSIMISTIC_WRITE)
         @Query("SELECT COUNT(b) FROM Booking b WHERE b.session.id = :sessionId AND b.bookingStatus IN :statuses")
         long countActiveBySessionIdWithLock(@Param("sessionId") Long sessionId,

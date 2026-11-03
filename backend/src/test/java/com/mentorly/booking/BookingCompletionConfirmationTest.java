@@ -98,7 +98,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void confirmSessionCompletion_learnerConfirmsFirst() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.confirmSessionCompletion(100L, learner);
@@ -112,7 +112,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void confirmSessionCompletion_bothConfirm_completesBooking() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -135,7 +135,7 @@ class BookingCompletionConfirmationTest {
         otherUser.setId(99L);
         otherUser.setRole(UserRole.LEARNER);
 
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.confirmSessionCompletion(100L, otherUser));
@@ -144,7 +144,7 @@ class BookingCompletionConfirmationTest {
     @Test
     void confirmSessionCompletion_rejectsIfNotAwaitingConfirmation() {
         booking.setCompletionReviewStatus(CompletionReviewStatus.NOT_APPLICABLE);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.confirmSessionCompletion(100L, learner));
@@ -153,7 +153,7 @@ class BookingCompletionConfirmationTest {
     @Test
     void confirmSessionCompletion_rejectsDuplicateConfirmation() {
         booking.setLearnerConfirmationStatus(ConfirmationStatus.CONFIRMED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.confirmSessionCompletion(100L, learner));
@@ -163,7 +163,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void disputeSessionCompletion_learnerDisputes() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.disputeSessionCompletion(
@@ -179,7 +179,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void disputeSessionCompletion_rejectsShortReason() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.disputeSessionCompletion(100L, learner, "short"));
@@ -187,7 +187,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void disputeSessionCompletion_rejectsBlankReason() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.disputeSessionCompletion(100L, learner, "   "));

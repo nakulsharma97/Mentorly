@@ -79,6 +79,7 @@ class BookingLifecycleServiceTest {
 
     private User learner;
     private User mentor;
+    private User admin;
     private User otherUser;
     private SkillSession session;
     private Booking booking;
@@ -101,6 +102,10 @@ class BookingLifecycleServiceTest {
         otherUser = new User();
         otherUser.setId(3L);
         otherUser.setRole(UserRole.LEARNER);
+
+        admin = new User();
+        admin.setId(4L);
+        admin.setRole(UserRole.ADMIN);
 
         session = new SkillSession();
         session.setId(10L);
@@ -388,26 +393,55 @@ class BookingLifecycleServiceTest {
     // ── completeBooking ─────────────────────────────────
 
     @Test
-    void completeBookingSuccess() {
+    void completeBookingAsAdminCompletesAndReleases() {
+        // Only an admin may complete unilaterally (dispute resolution).
         booking.setBookingStatus(BookingStatus.IN_PROGRESS);
         session.setEndTime(OffsetDateTime.now().minusMinutes(5));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        Payment escrow = Payment.builder().id(200L).amount(new BigDecimal("100.00"))
+                .status(PaymentStatus.ESCROWED).build();
+        booking.setPayment(escrow);
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Booking result = bookingLifecycleService.completeBooking(100L, admin);
+
+        assertEquals(BookingStatus.COMPLETED, result.getBookingStatus());
+        assertEquals(CompletionReviewStatus.RESOLVED, result.getCompletionReviewStatus());
+        verify(certificationService).evaluateAndAward(learner);
+        verify(certificationService).evaluateAndAward(mentor);
+        verify(walletService).addEntryForUser(eq(mentor.getId()),
+                argThat(req -> req.type() == WalletTransactionType.EARNING));
+    }
+
+    @Test
+    void completeBookingByMentorRecordsConfirmationWithoutReleasingEscrow() {
+        // A participant's "complete" is their own confirmation — no money moves
+        // until the other side confirms too.
+        booking.setBookingStatus(BookingStatus.IN_PROGRESS);
+        booking.setCompletionReviewStatus(CompletionReviewStatus.AWAITING_CONFIRMATION);
+        session.setEndTime(OffsetDateTime.now().minusMinutes(5));
+        Payment escrow = Payment.builder().id(200L).amount(new BigDecimal("100.00"))
+                .status(PaymentStatus.ESCROWED).build();
+        booking.setPayment(escrow);
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.completeBooking(100L, mentor);
 
-        assertEquals(BookingStatus.COMPLETED, result.getBookingStatus());
-        verify(certificationService).evaluateAndAward(learner);
-        verify(certificationService).evaluateAndAward(mentor);
+        assertEquals(BookingStatus.IN_PROGRESS, result.getBookingStatus());
+        assertEquals(ConfirmationStatus.CONFIRMED, result.getMentorConfirmationStatus());
+        verify(walletService, never()).addEntryForUser(anyLong(), any());
+        verify(paymentRepository, never()).save(any());
     }
 
     @Test
     void completeBookingRejectsWrongState() {
         booking.setBookingStatus(BookingStatus.PENDING);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
-                () -> bookingLifecycleService.completeBooking(100L, mentor));
+                () -> bookingLifecycleService.completeBooking(100L, admin));
     }
 
     // ── cancelBooking ───────────────────────────────────
@@ -628,20 +662,39 @@ class BookingLifecycleServiceTest {
     }
 
     @Test
-    void handleStatusUpdateCompleted() {
+    void handleStatusUpdateCompletedByAdmin() {
         booking.setBookingStatus(BookingStatus.IN_PROGRESS);
         session.setEndTime(OffsetDateTime.now().minusMinutes(5));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         // Completing a booking needs a real payment escrowed for releaseEscrow to proceed
         Payment escrow = Payment.builder().id(200L).amount(new BigDecimal("100.00")).status(PaymentStatus.ESCROWED).build();
         booking.setPayment(escrow);
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        Booking result = bookingLifecycleService.handleStatusUpdate(100L, mentor,
+        Booking result = bookingLifecycleService.handleStatusUpdate(100L, admin,
                 BookingStatus.COMPLETED, emailNotificationService);
 
         assertEquals(BookingStatus.COMPLETED, result.getBookingStatus());
+    }
+
+    @Test
+    void handleStatusUpdateCompletedByMentorOnlyDoesNotComplete() {
+        booking.setBookingStatus(BookingStatus.IN_PROGRESS);
+        booking.setCompletionReviewStatus(CompletionReviewStatus.AWAITING_CONFIRMATION);
+        session.setEndTime(OffsetDateTime.now().minusMinutes(5));
+        Payment escrow = Payment.builder().id(200L).amount(new BigDecimal("100.00"))
+                .status(PaymentStatus.ESCROWED).build();
+        booking.setPayment(escrow);
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Booking result = bookingLifecycleService.handleStatusUpdate(100L, mentor,
+                BookingStatus.COMPLETED, emailNotificationService);
+
+        assertEquals(BookingStatus.IN_PROGRESS, result.getBookingStatus());
+        verify(emailNotificationService, never()).sendBookingCompleted(any(), any(), any());
+        verify(walletService, never()).addEntryForUser(anyLong(), any());
     }
 
     @Test

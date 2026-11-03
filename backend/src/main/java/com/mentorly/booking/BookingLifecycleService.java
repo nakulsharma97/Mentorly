@@ -89,21 +89,42 @@ public class BookingLifecycleService {
         return saved;
     }
 
+    /**
+     * Completes a booking. Only an admin (dispute resolution) may complete it
+     * unilaterally, and that path releases escrow. A learner or a mentor may
+     * never complete a booking on their own: their call is treated as their own
+     * completion confirmation and money is released only once BOTH parties have
+     * confirmed (see {@link #confirmSessionCompletion}).
+     *
+     * <p>This closes the hole where, while {@code completionReviewStatus} was
+     * {@code AWAITING_CONFIRMATION} (booking still {@code IN_PROGRESS}), one
+     * participant could call {@code POST /bookings/{id}/complete} and get paid
+     * before the other could confirm or dispute.
+     */
     @Transactional
     public Booking completeBooking(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
-        requireParticipant(currentUser, booking,
-                "Only the learner or mentor can complete a booking");
-        requireCurrentState(booking, List.of(BookingStatus.IN_PROGRESS),
-                "Booking can only be completed once it is in progress");
+        Booking booking = loadBookingWithLock(bookingId);
 
-        OffsetDateTime endTime = booking.getSession().getEndTime();
-        if (endTime != null && OffsetDateTime.now().isBefore(endTime)) {
-            throw new IllegalArgumentException("Booking can only be completed after the session has ended");
+        if (currentUser != null && currentUser.getRole() == UserRole.ADMIN) {
+            // Admin dispute resolution may complete a booking that has been
+            // escalated to REVIEW_REQUIRED, not only one still IN_PROGRESS.
+            requireCurrentState(booking, List.of(BookingStatus.IN_PROGRESS, BookingStatus.REVIEW_REQUIRED),
+                    "Booking can only be completed once it is in progress or awaiting review");
+            return markCompletedAndRelease(booking, CompletionReviewStatus.RESOLVED);
         }
 
+        requireParticipant(currentUser, booking,
+                "Only the learner or mentor can complete a booking");
+        return confirmSessionCompletionInternal(booking, currentUser);
+    }
 
+    /**
+     * Marks a booking COMPLETED, ends a live session, awards certifications,
+     * notifies both parties and (for the admin path) releases escrow.
+     */
+    private Booking markCompletedAndRelease(Booking booking, CompletionReviewStatus reviewStatus) {
         booking.setBookingStatus(BookingStatus.COMPLETED);
+        booking.setCompletionReviewStatus(reviewStatus);
         Booking saved = bookingRepository.save(booking);
 
         // Transition LIVE → ENDED on the session when booking is completed directly.
@@ -131,6 +152,8 @@ public class BookingLifecycleService {
         sendEmail(saved, "Booking completed",
                 "Your booking for %s has been marked completed. You can now leave a review."
                         .formatted(sessionTitle(saved)));
+
+        releaseEscrowForCompletedBooking(saved);
         return saved;
     }
 
@@ -335,6 +358,16 @@ public class BookingLifecycleService {
                 .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
     }
 
+    /**
+     * Loads a booking under a pessimistic write lock so concurrent state
+     * transitions on the same booking serialize instead of overwriting each
+     * other (lost updates / double actions).
+     */
+    private Booking loadBookingWithLock(Long bookingId) {
+        return bookingRepository.findByIdWithLock(bookingId)
+                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+    }
+
     private void requireMentor(User currentUser, Booking booking) {
         if (currentUser == null || currentUser.getRole() != UserRole.MENTOR
                 || !booking.getSession().getMentor().getId().equals(currentUser.getId())) {
@@ -429,12 +462,16 @@ public class BookingLifecycleService {
             case IN_PROGRESS -> throw new IllegalArgumentException(
                     "IN_PROGRESS can only be set by the system scheduler");
             case COMPLETED -> {
+                // A learner/mentor call is a completion confirmation, not a
+                // completion; only an admin (or both confirmations) completes
+                // the booking and releases escrow inside completeBooking.
                 Booking booking = completeBooking(id, currentUser);
-                releaseEscrowForCompletedBooking(booking);
-                emailService.sendBookingCompleted(
-                        booking.getLearner(),
-                        booking.getSession().getMentor(),
-                        booking.getSession());
+                if (booking.getBookingStatus() == BookingStatus.COMPLETED) {
+                    emailService.sendBookingCompleted(
+                            booking.getLearner(),
+                            booking.getSession().getMentor(),
+                            booking.getSession());
+                }
                 yield booking;
             }
             case CANCELLED -> {
@@ -632,10 +669,17 @@ public class BookingLifecycleService {
      */
     @Transactional
     public Booking confirmSessionCompletion(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         requireParticipant(currentUser, booking,
                 "Only the learner or mentor can confirm session completion");
+        return confirmSessionCompletionInternal(booking, currentUser);
+    }
 
+    /**
+     * Shared body of the confirmation flow. Callers must already have loaded
+     * the booking with a pessimistic write lock and checked participation.
+     */
+    private Booking confirmSessionCompletionInternal(Booking booking, User currentUser) {
         if (booking.getCompletionReviewStatus() != CompletionReviewStatus.AWAITING_CONFIRMATION
                 && booking.getCompletionReviewStatus() != CompletionReviewStatus.REVIEW_REQUIRED) {
                 throw new IllegalArgumentException(
@@ -663,35 +707,10 @@ public class BookingLifecycleService {
         // Check if BOTH have now confirmed
         if (booking.getLearnerConfirmationStatus() == ConfirmationStatus.CONFIRMED
                 && booking.getMentorConfirmationStatus() == ConfirmationStatus.CONFIRMED) {
-            // Both confirmed — complete the booking and release escrow
-            booking.setBookingStatus(BookingStatus.COMPLETED);
-            booking.setCompletionReviewStatus(CompletionReviewStatus.RESOLVED);
-            bookingRepository.save(booking);
-
-            // Transition LIVE → ENDED on the session when both parties confirm completion.
-            com.mentorly.session.SkillSession sess = booking.getSession();
-            if (sess.getLiveSessionStatus() == com.mentorly.session.LiveSessionStatus.LIVE) {
-                sess.setLiveSessionStatus(com.mentorly.session.LiveSessionStatus.ENDED);
-                sessionRepository.save(sess);
-            }
-
-            certificationService.evaluateAndAward(booking.getLearner());
-            certificationService.evaluateAndAward(booking.getSession().getMentor());
-
-            releaseEscrowForCompletedBooking(booking);
-
-            notificationService.notifyUser(
-                    booking.getLearner().getId(),
-                    "BOOKING_COMPLETED",
-                    "Session completed",
-                    "Your session \"" + sessionTitle(booking) + "\" has been mutually confirmed as completed.",
-                    booking.getId());
-            notificationService.notifyUser(
-                    booking.getSession().getMentor().getId(),
-                    "BOOKING_COMPLETED",
-                    "Session completed",
-                    "Your session \"" + sessionTitle(booking) + "\" has been mutually confirmed as completed.",
-                    booking.getId());
+            // Both confirmed — complete the booking and release escrow.
+            // markCompletedAndRelease notifies both parties and releases the
+            // escrow exactly once, under the booking + payment locks.
+            return markCompletedAndRelease(booking, CompletionReviewStatus.RESOLVED);
         } else {
             // Only one side confirmed — notify the other party
             Long pendingUserId = isLearner
@@ -715,7 +734,7 @@ public class BookingLifecycleService {
      */
     @Transactional
     public Booking disputeSessionCompletion(Long bookingId, User currentUser, String reason) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         requireParticipant(currentUser, booking,
                 "Only the learner or mentor can dispute a session");
 

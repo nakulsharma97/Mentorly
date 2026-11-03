@@ -98,6 +98,9 @@ class BookingLifecycleIntegrationTest {
     private WalletService walletService;
 
     @Autowired
+    private BookingLifecycleService bookingLifecycleService;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     private User mentor;
@@ -158,12 +161,18 @@ class BookingLifecycleIntegrationTest {
                         .with(user(mentor)))
                 .andExpect(status().isOk());
 
-        // Complete the booking via status update → escrow released, mentor credited (90.00 after 10% fee)
-        mockMvc.perform(patch("/api/v1/bookings/{id}/status", bookingId)
+        // The scheduler moves the ended session into dual confirmation; escrow
+        // is only released once BOTH participants confirm.
+        bookingLifecycleService.initiateCompletionConfirmations();
+
+        mockMvc.perform(post("/api/v1/bookings/{id}/confirm-completion", bookingId)
                         .with(csrf())
-                        .with(user(mentor))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"status\":\"COMPLETED\"}"))
+                        .with(user(mentor)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/bookings/{id}/confirm-completion", bookingId)
+                        .with(csrf())
+                        .with(user(learner)))
                 .andExpect(status().isOk());
 
         // Verify mentor received payout minus 10% fee

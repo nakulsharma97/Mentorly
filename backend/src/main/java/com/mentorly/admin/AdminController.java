@@ -968,13 +968,9 @@ public class AdminController {
 
         switch (request.action()) {
             case RELEASE_TO_MENTOR -> {
-                // Complete the booking and release escrow to mentor
-                booking.setBookingStatus(BookingStatus.COMPLETED);
-                booking.setCompletionReviewStatus(CompletionReviewStatus.RESOLVED);
-                bookingRepository.save(booking);
-
+                // One admin completion path: it sets COMPLETED/RESOLVED and
+                // releases escrow under the booking + payment locks.
                 bookingLifecycleService.completeBooking(booking.getId(), currentUser);
-                bookingLifecycleService.releaseEscrowForCompletedBooking(booking);
 
                 // Notify both parties
                 notificationService.notifyUser(

@@ -155,6 +155,12 @@ public class BookingController {
                 return new ApiResponse<>("Dispute filed", saved);
         }
 
+        /**
+         * Participants no longer complete a booking (and never release money)
+         * through this endpoint — their call is a completion confirmation and
+         * escrow is released only once both sides confirm. Admins keep the
+         * unilateral completion used by dispute resolution.
+         */
         @PostMapping("/{id}/complete")
         public ApiResponse<Booking> completeBooking(
             @AuthenticationPrincipal User currentUser,
@@ -162,15 +168,14 @@ public class BookingController {
         profileCompletionGuard.requireProfileCompleted(currentUser,
                         "Please complete your profile before managing bookings.");
         Booking saved = bookingLifecycleService.completeBooking(id, currentUser);
-        // Payout parity with the COMPLETED status-update path: escrowed funds
-        // must be released to the mentor here too, otherwise completing via
-        // this endpoint would leave the money stuck in escrow forever.
-        bookingLifecycleService.releaseEscrowForCompletedBooking(saved);
-        emailService.sendBookingCompleted(
-                saved.getLearner(),
-                saved.getSession().getMentor(),
-                saved.getSession());
-        return new ApiResponse<>("Booking completed", saved);
+        if (saved.getBookingStatus() == BookingStatus.COMPLETED) {
+            emailService.sendBookingCompleted(
+                    saved.getLearner(),
+                    saved.getSession().getMentor(),
+                    saved.getSession());
+            return new ApiResponse<>("Booking completed", saved);
+        }
+        return new ApiResponse<>("Completion recorded", saved);
     }
 
         @PostMapping("/{id}/cancel")
