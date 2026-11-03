@@ -5,6 +5,7 @@ import com.mentorly.user.UserRepository;
 import com.mentorly.wallet.WalletLedgerEntry;
 import com.mentorly.wallet.WalletLedgerEntryRepository;
 import com.mentorly.wallet.PayoutStatus;
+import com.mentorly.wallet.PayoutReversalService;
 import com.razorpay.RazorpayClient;
 import com.razorpay.RazorpayException;
 import jakarta.annotation.PostConstruct;
@@ -35,6 +36,7 @@ public class RazorpayRouteService {
     private final RazorpayLinkedAccountRepository linkedAccountRepository;
     private final UserRepository userRepository;
     private final WalletLedgerEntryRepository ledgerRepository;
+    private final PayoutReversalService payoutReversalService;
 
     @Value("${app.payment.razorpay.key-id:" + DEFAULT_KEY_PLACEHOLDER + "}")
     private String keyId;
@@ -53,10 +55,12 @@ public class RazorpayRouteService {
     public RazorpayRouteService(
             RazorpayLinkedAccountRepository linkedAccountRepository,
             UserRepository userRepository,
-            WalletLedgerEntryRepository ledgerRepository) {
+            WalletLedgerEntryRepository ledgerRepository,
+            PayoutReversalService payoutReversalService) {
         this.linkedAccountRepository = linkedAccountRepository;
         this.userRepository = userRepository;
         this.ledgerRepository = ledgerRepository;
+        this.payoutReversalService = payoutReversalService;
     }
 
     @PostConstruct
@@ -300,7 +304,6 @@ public class RazorpayRouteService {
      * the linked account to have payouts enabled and product configuration completed.
      * Reference: https://razorpay.com/docs/payments/route/integration-guide/
      */
-    @Transactional
     public WalletLedgerEntry processPayout(User mentor, BigDecimal amount, WalletLedgerEntry ledgerEntry) {
         RazorpayLinkedAccount linkedAccount = linkedAccountRepository.findByMentorId(mentor.getId())
                 .orElseThrow(() -> new IllegalStateException(
@@ -481,33 +484,10 @@ public class RazorpayRouteService {
                                 transferId, entry.getPayoutStatus());
                         return;
                     }
-                    entry.setPayoutStatus(PayoutStatus.FAILED);
-                    ledgerRepository.save(entry);
                     LOG.warn("Razorpay payout failed via webhook: transferId={}, ledgerEntryId={}",
                             transferId, entry.getId());
-
-                    // Reverse the balance
-                    User mentor = entry.getUser();
-                    BigDecimal reversalAmount = entry.getAmount().abs();
-
-                    BigDecimal currentBalance = ledgerRepository
-                            .findFirstByUserIdOrderByCreatedAtDescIdDesc(mentor.getId())
-                            .map(WalletLedgerEntry::getBalanceAfter)
-                            .orElse(BigDecimal.ZERO);
-
-                    WalletLedgerEntry credit = new WalletLedgerEntry();
-                    credit.setUser(mentor);
-                    credit.setType(com.mentorly.wallet.WalletTransactionType.REFUND);
-                    credit.setAmount(reversalAmount);
-                    credit.setBalanceAfter(currentBalance.add(reversalAmount));
-                    credit.setCurrency(entry.getCurrency());
-                    credit.setDescription("Reversal for failed payout (Razorpay transfer: " + transferId + ")");
-                    credit.setReferenceType("PAYOUT_REVERSAL");
-                    credit.setReferenceId(entry.getId());
-                    ledgerRepository.save(credit);
-
-                    LOG.info("Balance reversed for failed Razorpay payout: mentorId={}, amount={}",
-                            mentor.getId(), reversalAmount);
+                    payoutReversalService.reverseFailedPayout(entry.getId(),
+                            "Reversal for failed Razorpay payout (transfer: " + transferId + ")");
                 });
     }
 
