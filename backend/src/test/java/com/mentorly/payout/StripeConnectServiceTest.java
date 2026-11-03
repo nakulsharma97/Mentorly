@@ -7,9 +7,11 @@ import com.stripe.model.Transfer;
 import com.stripe.param.AccountCreateParams;
 import com.stripe.param.AccountLinkCreateParams;
 import com.stripe.param.TransferCreateParams;
+import com.stripe.net.RequestOptions;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.wallet.PayoutStatus;
+import com.mentorly.wallet.PayoutReversalService;
 import com.mentorly.wallet.WalletLedgerEntry;
 import com.mentorly.wallet.WalletLedgerEntryRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -47,6 +50,8 @@ class StripeConnectServiceTest {
     private UserRepository userRepository;
     @Mock
     private WalletLedgerEntryRepository ledgerRepository;
+    @Mock
+    private PayoutReversalService payoutReversalService;
 
     @InjectMocks
     private StripeConnectService stripeConnectService;
@@ -206,8 +211,12 @@ class StripeConnectServiceTest {
 
         try (MockedStatic<Transfer> transferStatic = mockStatic(Transfer.class)) {
             Transfer mockTransfer = mock(Transfer.class);
-            transferStatic.when(() -> Transfer.create(any(TransferCreateParams.class)))
-                    .thenReturn(mockTransfer);
+            AtomicReference<RequestOptions> requestOptions = new AtomicReference<>();
+            transferStatic.when(() -> Transfer.create(any(TransferCreateParams.class),
+                    any(RequestOptions.class))).thenAnswer(invocation -> {
+                        requestOptions.set(invocation.getArgument(1));
+                        return mockTransfer;
+                    });
             when(mockTransfer.getId()).thenReturn("tr_test_transfer_123");
 
             WalletLedgerEntry result = stripeConnectService.transferToMentor(
@@ -215,6 +224,7 @@ class StripeConnectServiceTest {
 
             assertEquals("tr_test_transfer_123", result.getGatewayTransferId());
             assertEquals(PayoutStatus.PROCESSING, result.getPayoutStatus());
+            assertEquals("mentorly-payout-100", requestOptions.get().getIdempotencyKey());
         }
     }
 
@@ -246,7 +256,7 @@ class StripeConnectServiceTest {
         ledgerEntry.setId(100L);
 
         try (MockedStatic<Transfer> transferStatic = mockStatic(Transfer.class)) {
-            transferStatic.when(() -> Transfer.create(any(TransferCreateParams.class)))
+            transferStatic.when(() -> Transfer.create(any(TransferCreateParams.class), any()))
                     .thenThrow(new ApiException(
                             "Insufficient funds", null, null, 402, null));
 
@@ -314,7 +324,7 @@ class StripeConnectServiceTest {
         entry.setGatewayTransferId("tr_paid_123");
         entry.setPayoutStatus(PayoutStatus.PROCESSING);
 
-        when(ledgerRepository.findAll()).thenReturn(List.of(entry));
+        when(ledgerRepository.findByGatewayTransferId("tr_paid_123")).thenReturn(Optional.of(entry));
         when(ledgerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Map<String, Object> eventData = new HashMap<>();
@@ -342,23 +352,20 @@ class StripeConnectServiceTest {
         WalletLedgerEntry lastBalance = new WalletLedgerEntry();
         lastBalance.setBalanceAfter(new BigDecimal("200.00"));
 
-        when(ledgerRepository.findAll()).thenReturn(List.of(failedEntry));
-        when(ledgerRepository.findFirstByUserIdOrderByCreatedAtDescIdDesc(42L))
-                .thenReturn(Optional.of(lastBalance));
-        when(ledgerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(ledgerRepository.findByGatewayTransferId("tr_failed_456")).thenReturn(Optional.of(failedEntry));
 
         Map<String, Object> eventData = new HashMap<>();
         eventData.put("id", "tr_failed_456");
 
         stripeConnectService.handleTransferFailed(eventData);
 
-        // Should save twice: once for the FAILED status, once for the reversal credit
-        verify(ledgerRepository, times(2)).save(any());
+        verify(payoutReversalService).reverseFailedPayout(
+                eq(300L), eq("Reversal for failed payout (transfer: tr_failed_456)"));
     }
 
     @Test
     void handleTransferFailedIgnoresUnknownTransfer() {
-        when(ledgerRepository.findAll()).thenReturn(List.of());
+        when(ledgerRepository.findByGatewayTransferId("tr_unknown")).thenReturn(Optional.empty());
 
         Map<String, Object> eventData = new HashMap<>();
         eventData.put("id", "tr_unknown");

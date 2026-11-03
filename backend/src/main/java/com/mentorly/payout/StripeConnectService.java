@@ -7,6 +7,7 @@ import com.stripe.model.Account;
 import com.stripe.model.AccountLink;
 import com.stripe.model.Transfer;
 import com.stripe.net.Webhook;
+import com.stripe.net.RequestOptions;
 import com.stripe.param.AccountCreateParams;
 import com.stripe.param.AccountLinkCreateParams;
 import com.stripe.param.TransferCreateParams;
@@ -15,6 +16,7 @@ import com.mentorly.user.UserRepository;
 import com.mentorly.wallet.WalletLedgerEntry;
 import com.mentorly.wallet.WalletLedgerEntryRepository;
 import com.mentorly.wallet.PayoutStatus;
+import com.mentorly.wallet.PayoutReversalService;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +44,7 @@ public class StripeConnectService {
     private final MentorConnectAccountRepository connectAccountRepository;
     private final UserRepository userRepository;
     private final WalletLedgerEntryRepository ledgerRepository;
+    private final PayoutReversalService payoutReversalService;
 
     @Value("${app.payment.stripe.secret-key:" + DEFAULT_KEY_PLACEHOLDER + "}")
     private String secretKey;
@@ -55,10 +58,12 @@ public class StripeConnectService {
     public StripeConnectService(
             MentorConnectAccountRepository connectAccountRepository,
             UserRepository userRepository,
-            WalletLedgerEntryRepository ledgerRepository) {
+            WalletLedgerEntryRepository ledgerRepository,
+            PayoutReversalService payoutReversalService) {
         this.connectAccountRepository = connectAccountRepository;
         this.userRepository = userRepository;
         this.ledgerRepository = ledgerRepository;
+        this.payoutReversalService = payoutReversalService;
     }
 
     @PostConstruct
@@ -199,7 +204,6 @@ public class StripeConnectService {
      * @param ledgerEntry   the ledger entry to annotate with the transfer ID
      * @return the ledger entry (with gatewayTransferId and payoutStatus set)
      */
-    @Transactional
     public WalletLedgerEntry transferToMentor(User mentor, BigDecimal amount, WalletLedgerEntry ledgerEntry) {
         MentorConnectAccount connectAccount = connectAccountRepository.findByMentorId(mentor.getId())
                 .orElseThrow(() -> new IllegalArgumentException(
@@ -221,7 +225,10 @@ public class StripeConnectService {
                     .putMetadata("mentor_id", String.valueOf(mentor.getId()))
                     .build();
 
-            Transfer transfer = Transfer.create(params);
+            RequestOptions requestOptions = RequestOptions.builder()
+                    .setIdempotencyKey("mentorly-payout-" + ledgerEntry.getId())
+                    .build();
+            Transfer transfer = Transfer.create(params, requestOptions);
 
             ledgerEntry.setGatewayTransferId(transfer.getId());
             ledgerEntry.setPayoutStatus(PayoutStatus.PROCESSING);
@@ -313,9 +320,7 @@ public class StripeConnectService {
         String transferId = extractTransferId(eventData);
         if (transferId == null) return;
 
-        ledgerRepository.findAll().stream()
-                .filter(e -> transferId.equals(e.getGatewayTransferId()))
-                .findFirst()
+        ledgerRepository.findByGatewayTransferId(transferId)
                 .ifPresent(entry -> {
                     entry.setPayoutStatus(PayoutStatus.COMPLETED);
                     ledgerRepository.save(entry);
@@ -332,45 +337,12 @@ public class StripeConnectService {
         String transferId = extractTransferId(eventData);
         if (transferId == null) return;
 
-        ledgerRepository.findAll().stream()
-                .filter(e -> transferId.equals(e.getGatewayTransferId()))
-                .findFirst()
+        ledgerRepository.findByGatewayTransferId(transferId)
                 .ifPresent(entry -> {
-                    entry.setPayoutStatus(PayoutStatus.FAILED);
-                    ledgerRepository.save(entry);
                     LOG.warn("Payout failed via webhook: transferId={}, ledgerEntryId={}",
                             transferId, entry.getId());
-
-                    // Reverse the balance: credit the withdrawn amount back
-                    User mentor = entry.getUser();
-                    BigDecimal reversalAmount = entry.getAmount().abs(); // amount was stored as negative
-                    com.mentorly.wallet.WalletService.WalletEntryRequest reversal =
-                            new com.mentorly.wallet.WalletService.WalletEntryRequest(
-                                    com.mentorly.wallet.WalletTransactionType.REFUND,
-                                    reversalAmount,
-                                    entry.getCurrency(),
-                                    "Reversal for failed payout (transfer: " + transferId + ")",
-                                    "PAYOUT_REVERSAL",
-                                    entry.getId());
-                    // Directly use the repository to avoid circular dependency
-                    // We add a credit entry for the mentor
-                    com.mentorly.wallet.WalletLedgerEntry credit = new com.mentorly.wallet.WalletLedgerEntry();
-                    credit.setUser(mentor);
-                    credit.setType(com.mentorly.wallet.WalletTransactionType.REFUND);
-                    credit.setAmount(reversalAmount);
-                    // Compute new balance
-                    BigDecimal currentBalance = ledgerRepository
-                            .findFirstByUserIdOrderByCreatedAtDescIdDesc(mentor.getId())
-                            .map(com.mentorly.wallet.WalletLedgerEntry::getBalanceAfter)
-                            .orElse(BigDecimal.ZERO);
-                    credit.setBalanceAfter(currentBalance.add(reversalAmount));
-                    credit.setCurrency(entry.getCurrency());
-                    credit.setDescription("Reversal for failed payout (transfer: " + transferId + ")");
-                    credit.setReferenceType("PAYOUT_REVERSAL");
-                    credit.setReferenceId(entry.getId());
-                    ledgerRepository.save(credit);
-                    LOG.info("Balance reversed for failed payout: mentorId={}, amount={}",
-                            mentor.getId(), reversalAmount);
+                    payoutReversalService.reverseFailedPayout(entry.getId(),
+                            "Reversal for failed payout (transfer: " + transferId + ")");
                 });
     }
 
