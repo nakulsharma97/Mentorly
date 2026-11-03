@@ -66,7 +66,7 @@ public class BookingLifecycleService {
 
     @Transactional
     public Booking confirmBooking(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         requireMentor(currentUser, booking);
         requireCurrentState(booking, List.of(BookingStatus.PENDING, BookingStatus.ACCEPTED),
                 "Booking can only be confirmed while pending");
@@ -81,7 +81,7 @@ public class BookingLifecycleService {
 
     @Transactional
     public Booking startBooking(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         requireStarter(currentUser, booking);
         requireCurrentState(booking, List.of(BookingStatus.CONFIRMED, BookingStatus.ACCEPTED),
                 "Booking can only move to in progress after it has been confirmed");
@@ -179,7 +179,7 @@ public class BookingLifecycleService {
      */
     @Transactional
     public Booking cancelBooking(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         requireParticipant(currentUser, booking, "Only the learner or mentor can cancel a booking");
         requireCurrentState(booking, List.of(BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACCEPTED),
                 "Booking can only be cancelled before it is in progress");
@@ -370,15 +370,19 @@ public class BookingLifecycleService {
         return savedBooking;
     }
 
-    private Booking loadBooking(Long bookingId) {
-        return bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
-    }
-
     /**
      * Loads a booking under a pessimistic write lock so concurrent state
      * transitions on the same booking serialize instead of overwriting each
      * other (lost updates / double actions).
+     *
+     * <p>Lock acquisition order for every money-moving transition is
+     * <b>booking → payment → wallet (user)</b>: the booking lock is taken here,
+     * the payment lock inside {@link PaymentService#refundForCancellation} /
+     * {@link #releaseEscrowForCompletedBooking}, and the wallet/user lock inside
+     * {@link WalletService#addEntryForUser}. Nothing takes the payment or user
+     * lock before the booking lock, so two concurrent transfers cannot form a
+     * cycle (e.g. booking A waiting for user U while booking B holds U and waits
+     * for A). No transaction ever takes these locks in a different order.
      */
     private Booking loadBookingWithLock(Long bookingId) {
         return bookingRepository.findByIdWithLock(bookingId)
@@ -500,7 +504,7 @@ public class BookingLifecycleService {
     }
 
     public Booking acceptBooking(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         SkillSession session = booking.getSession();
         if (session == null || session.getMentor() == null) {
             throw new IllegalArgumentException("Booking session mentor is missing");
@@ -601,7 +605,7 @@ public class BookingLifecycleService {
      */
     @Transactional
     public Booking recordMentorJoin(Long bookingId, User currentUser) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         if (currentUser.getRole() != UserRole.MENTOR
                 || !booking.getSession().getMentor().getId().equals(currentUser.getId())) {
             throw new IllegalArgumentException("Only the session mentor can confirm joining");
@@ -834,7 +838,7 @@ public class BookingLifecycleService {
     @Transactional
     public Booking requestReschedule(Long bookingId, User currentUser,
             java.time.OffsetDateTime newStartTime, java.time.OffsetDateTime newEndTime, String reason) {
-        Booking booking = loadBooking(bookingId);
+        Booking booking = loadBookingWithLock(bookingId);
         requireParticipant(currentUser, booking,
                 "Only the learner or mentor can request a reschedule");
 

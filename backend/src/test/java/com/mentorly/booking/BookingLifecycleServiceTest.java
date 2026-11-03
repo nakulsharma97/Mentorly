@@ -226,7 +226,7 @@ class BookingLifecycleServiceTest {
     @Test
     void acceptBookingByMentorSuccess() {
         booking.setBookingStatus(BookingStatus.PENDING);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.acceptBooking(100L, mentor);
@@ -241,7 +241,7 @@ class BookingLifecycleServiceTest {
         admin.setRole(UserRole.ADMIN);
         booking.setBookingStatus(BookingStatus.PENDING);
 
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.acceptBooking(100L, admin);
@@ -251,7 +251,7 @@ class BookingLifecycleServiceTest {
 
     @Test
     void acceptBookingRejectsNonMentor() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.acceptBooking(100L, otherUser));
         assertEquals("Only the session mentor can accept a booking", ex.getMessage());
@@ -260,7 +260,7 @@ class BookingLifecycleServiceTest {
     @Test
     void acceptBookingRejectsNonPending() {
         booking.setBookingStatus(BookingStatus.COMPLETED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.acceptBooking(100L, mentor));
@@ -272,7 +272,7 @@ class BookingLifecycleServiceTest {
     @Test
     void confirmBookingSuccess() {
         booking.setBookingStatus(BookingStatus.ACCEPTED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.confirmBooking(100L, mentor);
@@ -284,7 +284,7 @@ class BookingLifecycleServiceTest {
     @Test
     void confirmBookingRejectsWrongState() {
         booking.setBookingStatus(BookingStatus.COMPLETED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.confirmBooking(100L, mentor));
@@ -296,7 +296,7 @@ class BookingLifecycleServiceTest {
     void startBookingByMentorSuccess() {
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.startBooking(100L, mentor);
@@ -308,7 +308,7 @@ class BookingLifecycleServiceTest {
     void startBookingByAssignedLearnerSuccess() {
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.startBooking(100L, learner);
@@ -323,7 +323,7 @@ class BookingLifecycleServiceTest {
         admin.setRole(UserRole.ADMIN);
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.startBooking(100L, admin);
@@ -335,7 +335,7 @@ class BookingLifecycleServiceTest {
     void startBookingRejectsUnrelatedLearner() {
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.startBooking(100L, otherUser));
@@ -352,7 +352,7 @@ class BookingLifecycleServiceTest {
         otherMentor.setRole(UserRole.MENTOR);
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.startBooking(100L, otherMentor));
@@ -363,7 +363,7 @@ class BookingLifecycleServiceTest {
     void startBookingRejectsNullUser() {
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.startBooking(100L, null));
@@ -374,7 +374,7 @@ class BookingLifecycleServiceTest {
     void startBookingRejectsBeforeStartTime() {
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         session.setStartTime(OffsetDateTime.now().plusHours(2));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.startBooking(100L, mentor));
@@ -384,7 +384,7 @@ class BookingLifecycleServiceTest {
     void startBookingRejectsWrongState() {
         booking.setBookingStatus(BookingStatus.PENDING);
         session.setStartTime(OffsetDateTime.now().minusHours(1));
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.startBooking(100L, mentor));
@@ -449,7 +449,7 @@ class BookingLifecycleServiceTest {
     @Test
     void cancelPendingBookingSuccess() {
         booking.setBookingStatus(BookingStatus.PENDING);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.cancelBooking(100L, learner);
@@ -463,7 +463,7 @@ class BookingLifecycleServiceTest {
     @Test
     void cancelBookingRejectsCompleted() {
         booking.setBookingStatus(BookingStatus.COMPLETED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.cancelBooking(100L, learner));
@@ -634,7 +634,7 @@ class BookingLifecycleServiceTest {
                 .build();
         booking.setPayment(escrowedPayment);
         booking.setBookingStatus(BookingStatus.CONFIRMED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(paymentRepository.findByIdWithLock(202L)).thenReturn(Optional.of(escrowedPayment));
         when(paymentService.refundForCancellation(202L, new BigDecimal("100.00"), "Booking cancelled"))
@@ -670,7 +670,7 @@ class BookingLifecycleServiceTest {
     @Test
     void handleStatusUpdateAccepted() {
         booking.setBookingStatus(BookingStatus.PENDING);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(walletService.balance(learner)).thenReturn(new WalletService.WalletBalance(
                 new BigDecimal("200.00"), "CREDITS"));
@@ -722,7 +722,7 @@ class BookingLifecycleServiceTest {
     @Test
     void handleStatusUpdateCancelled() {
         booking.setBookingStatus(BookingStatus.PENDING);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.handleStatusUpdate(100L, learner,
@@ -768,7 +768,7 @@ class BookingLifecycleServiceTest {
         com.mentorly.session.LiveSessionStatus originalStatus = com.mentorly.session.LiveSessionStatus.SCHEDULED;
         session.setLiveSessionStatus(originalStatus);
         booking.setBookingStatus(BookingStatus.CONFIRMED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(sessionRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -782,7 +782,7 @@ class BookingLifecycleServiceTest {
     void recordMentorJoinDoesNotDowngradeLiveToScheduled() {
         session.setLiveSessionStatus(com.mentorly.session.LiveSessionStatus.LIVE);
         booking.setBookingStatus(BookingStatus.CONFIRMED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         bookingLifecycleService.recordMentorJoin(100L, mentor);
@@ -839,7 +839,7 @@ class BookingLifecycleServiceTest {
     void requestRescheduleTransitionsBookingAndSession() {
         session.setLiveSessionStatus(com.mentorly.session.LiveSessionStatus.SCHEDULED);
         booking.setBookingStatus(BookingStatus.CONFIRMED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(sessionRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -861,7 +861,7 @@ class BookingLifecycleServiceTest {
     @Test
     void requestRescheduleRejectsInProgressBooking() {
         booking.setBookingStatus(BookingStatus.IN_PROGRESS);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         OffsetDateTime newStart = OffsetDateTime.now().plusDays(3);
         OffsetDateTime newEnd = newStart.plusHours(1);
@@ -873,7 +873,7 @@ class BookingLifecycleServiceTest {
     @Test
     void requestRescheduleRejectsCompletedBooking() {
         booking.setBookingStatus(BookingStatus.COMPLETED);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         OffsetDateTime newStart = OffsetDateTime.now().plusDays(3);
         OffsetDateTime newEnd = newStart.plusHours(1);

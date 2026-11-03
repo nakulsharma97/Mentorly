@@ -238,7 +238,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void recordMentorJoin_setsTimestamp() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.recordMentorJoin(100L, mentor);
@@ -250,7 +250,7 @@ class BookingCompletionConfirmationTest {
     void recordMentorJoin_doesNotOverwriteTimestamp() {
         OffsetDateTime existing = OffsetDateTime.now().minusHours(1);
         booking.setMentorJoinLinkRequestedAt(existing);
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.recordMentorJoin(100L, mentor);
@@ -260,7 +260,7 @@ class BookingCompletionConfirmationTest {
 
     @Test
     void recordMentorJoin_rejectsNonMentor() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         assertThrows(IllegalArgumentException.class,
                 () -> bookingLifecycleService.recordMentorJoin(100L, learner));
