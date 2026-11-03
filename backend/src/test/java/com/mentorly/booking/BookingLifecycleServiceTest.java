@@ -580,6 +580,7 @@ class BookingLifecycleServiceTest {
                 .gateway("wallet")
                 .build();
         booking.setPayment(escrowedPayment);
+        when(paymentRepository.findByIdWithLock(200L)).thenReturn(Optional.of(escrowedPayment));
         when(paymentService.refundForCancellation(200L, new BigDecimal("100.00"), "Booking cancelled"))
                 .thenReturn(escrowedPayment);
 
@@ -603,6 +604,7 @@ class BookingLifecycleServiceTest {
                 .gateway("razorpay")
                 .build();
         booking.setPayment(escrowedPayment);
+        when(paymentRepository.findByIdWithLock(201L)).thenReturn(Optional.of(escrowedPayment));
         when(paymentService.refundForCancellation(201L, new BigDecimal("100.00"), "Booking cancelled"))
                 .thenReturn(escrowedPayment);
 
@@ -634,6 +636,7 @@ class BookingLifecycleServiceTest {
         booking.setBookingStatus(BookingStatus.CONFIRMED);
         when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentRepository.findByIdWithLock(202L)).thenReturn(Optional.of(escrowedPayment));
         when(paymentService.refundForCancellation(202L, new BigDecimal("100.00"), "Booking cancelled"))
                 .thenReturn(escrowedPayment);
 
@@ -641,6 +644,25 @@ class BookingLifecycleServiceTest {
 
         assertEquals(BookingStatus.CANCELLED, result.getBookingStatus());
         verify(paymentService).refundForCancellation(202L, new BigDecimal("100.00"), "Booking cancelled");
+    }
+
+    @Test
+    void refundEscrowIsIdempotentWhenPaymentAlreadyRefunded() {
+        // A retry (or a second cancel path) must never credit the wallet twice.
+        Payment alreadyRefunded = Payment.builder()
+                .id(203L)
+                .amount(new BigDecimal("100.00"))
+                .status(PaymentStatus.REFUNDED)
+                .gateway("wallet")
+                .build();
+        booking.setPayment(alreadyRefunded);
+        when(paymentRepository.findByIdWithLock(203L)).thenReturn(Optional.of(alreadyRefunded));
+
+        int refundPercent = bookingLifecycleService.refundEscrowForCancelledBooking(booking);
+
+        assertEquals(100, refundPercent);
+        verify(walletService, never()).addEntryForUser(anyLong(), any());
+        verify(paymentService, never()).refundForCancellation(anyLong(), any(), anyString());
     }
 
     // ── handleStatusUpdate (switch) ─────────────────────

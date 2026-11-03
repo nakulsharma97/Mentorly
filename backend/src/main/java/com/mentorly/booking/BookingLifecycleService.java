@@ -42,6 +42,16 @@ public class BookingLifecycleService {
 
     private static final Logger LOG = LoggerFactory.getLogger(BookingLifecycleService.class);
 
+    /**
+     * Percentage of the payment refunded when a booking is cancelled.
+     *
+     * <p>A named constant (not a time-based policy): opening question for the
+     * product owner is whether cancellations inside some window before the
+     * session should refund less than 100%. Behaviour here is unchanged — a
+     * cancellation always refunds the full amount.
+     */
+    public static final int FULL_REFUND_PERCENT = 100;
+
     private final BookingRepository bookingRepository;
     private final PaymentRepository paymentRepository;
     private final PaymentService paymentService;
@@ -157,6 +167,16 @@ public class BookingLifecycleService {
         return saved;
     }
 
+    /**
+     * The ONE cancel + refund path, used by both {@code POST /bookings/{id}/cancel}
+     * and {@code PATCH /bookings/{id}/status -> CANCELLED}.
+     *
+     * <p>Refunds are issued here (never by the callers) so the two endpoints
+     * cannot drift apart again: wallet escrow is credited back to the learner's
+     * wallet exactly once, external-gateway payments are refunded through the
+     * gateway, never-captured intents are simply closed, and free/no-payment
+     * bookings refund nothing.
+     */
     @Transactional
     public Booking cancelBooking(Long bookingId, User currentUser) {
         Booking booking = loadBooking(bookingId);
@@ -164,10 +184,7 @@ public class BookingLifecycleService {
         requireCurrentState(booking, List.of(BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACCEPTED),
                 "Booking can only be cancelled before it is in progress");
 
-        if (booking.getBookingStatus() == BookingStatus.CONFIRMED
-                || booking.getBookingStatus() == BookingStatus.ACCEPTED) {
-            requestRefundForConfirmedCancellation(booking);
-        }
+        refundEscrowForCancelledBooking(booking);
 
         booking.setBookingStatus(BookingStatus.CANCELLED);
         Booking saved = bookingRepository.save(booking);
@@ -404,19 +421,6 @@ public class BookingLifecycleService {
         }
     }
 
-    private void requestRefundForConfirmedCancellation(Booking booking) {
-        Payment payment = booking.getPayment();
-        if (payment != null && (payment.getStatus() == PaymentStatus.ESCROWED
-                || payment.getStatus() == PaymentStatus.INITIATED)) {
-            // Gateway-first, idempotent refund — the external gateway is called
-            // before the DB status flips; a gateway failure propagates and
-            // rolls back the whole cancellation.
-            paymentService.refundForCancellation(payment.getId(), payment.getAmount(), "Booking cancelled");
-            LOG.info("booking_refund_requested bookingId={} sessionId={} paymentId={}",
-                    booking.getId(), booking.getSession().getId(), payment.getId());
-        }
-    }
-
     private void notifyWaitlist(Booking booking) {
         sessionWaitlistRepository.findFirstBySessionIdAndStatusOrderByCreatedAtAsc(
                 booking.getSession().getId(),
@@ -475,8 +479,13 @@ public class BookingLifecycleService {
                 yield booking;
             }
             case CANCELLED -> {
+                // cancelBooking() already issued the refund; do NOT refund again
+                // here (a second wallet credit would be a real double refund).
                 Booking booking = cancelBooking(id, currentUser);
-                int refundPercent = refundEscrowForCancelledBooking(booking);
+                Payment payment = booking.getPayment();
+                int refundPercent = payment != null && payment.getStatus() == PaymentStatus.REFUNDED
+                        ? FULL_REFUND_PERCENT
+                        : 0;
                 emailService.sendBookingCancelled(
                         booking.getLearner(),
                         booking.getSession(),
@@ -905,39 +914,64 @@ public class BookingLifecycleService {
         paymentRepository.save(payment);
     }
 
+    /**
+     * Issues the cancellation refund for a booking, exactly once.
+     *
+     * <p>The payment row is re-read with a pessimistic lock and its status is
+     * re-checked under that lock, so a retry (or two callers racing) can never
+     * credit the learner's wallet twice: an already-REFUNDED payment is a no-op.
+     *
+     * <p>Order: lock payment → gateway refund (a failure propagates and rolls
+     * back the whole cancellation) → wallet credit for wallet escrow → status
+     * REFUNDED is persisted by {@link PaymentService#refundForCancellation}.
+     *
+     * @return the refund percentage applied (0 when there was nothing to refund)
+     */
     public int refundEscrowForCancelledBooking(Booking booking) {
         Payment payment = booking.getPayment();
-        if (payment == null) {
+        if (payment == null || payment.getId() == null) {
             return 0;
         }
 
-        if (payment.getStatus() != PaymentStatus.ESCROWED
-                && payment.getStatus() != PaymentStatus.REFUNDED) {
+        Payment locked = paymentRepository.findByIdWithLock(payment.getId()).orElse(null);
+        if (locked == null) {
             return 0;
         }
 
-        int refundPercent = 100;
-        BigDecimal refundAmount = payment.getAmount();
+        // Idempotent: a retry after a successful refund must not credit again.
+        if (locked.getStatus() == PaymentStatus.REFUNDED) {
+            LOG.info("booking_refund_already_processed bookingId={} paymentId={}",
+                    booking.getId(), locked.getId());
+            return FULL_REFUND_PERCENT;
+        }
+        if (locked.getStatus() != PaymentStatus.ESCROWED
+                && locked.getStatus() != PaymentStatus.INITIATED) {
+            return 0;
+        }
+
+        // Gateway-first, idempotent refund — the external gateway is called
+        // before the DB status flips; a gateway failure propagates and rolls
+        // back the whole cancellation.
+        paymentService.refundForCancellation(locked.getId(), locked.getAmount(), "Booking cancelled");
+        LOG.info("booking_refund_requested bookingId={} sessionId={} paymentId={} gateway={}",
+                booking.getId(), booking.getSession().getId(), locked.getId(), locked.getGateway());
 
         // Wallet-gateway escrow is internal money — refund it into the learner's
-        // wallet. External-gateway payments were charged at the gateway, so the
-        // refund goes back to the payer there; the wallet was never debited, so
-        // no wallet credit is issued (prevents a double refund).
-        if ("wallet".equalsIgnoreCase(payment.getGateway())) {
+        // wallet (the wallet is the funding source). External-gateway payments
+        // were charged at the gateway, so the refund goes back to the payer
+        // there; the wallet was never debited, so no wallet credit is issued
+        // (prevents a double refund).
+        if ("wallet".equalsIgnoreCase(locked.getGateway())) {
             User learner = booking.getLearner();
             SkillSession session = booking.getSession();
             walletService.addEntryForUser(learner.getId(), new WalletService.WalletEntryRequest(
                     WalletTransactionType.REFUND,
-                    refundAmount,
+                    locked.getAmount(),
                     "INR",
                     "Refund for cancelled session: " + session.getTitle(),
                     "BOOKING",
                     booking.getId()));
         }
-
-        // Gateway-first, idempotent status flip (no-ops when this flow already
-        // refunded the payment, e.g. after requestRefundForConfirmedCancellation).
-        paymentService.refundForCancellation(payment.getId(), refundAmount, "Booking cancelled");
-        return refundPercent;
+        return FULL_REFUND_PERCENT;
     }
 }
