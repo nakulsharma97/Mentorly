@@ -77,8 +77,14 @@ public class ConnectWebhookController {
         Object dataObj = payload.get("data");
         Map<String, Object> eventData = extractEventData(dataObj);
         try {
+            // Stripe Transfer events are transfer.created, transfer.reversed and
+            // transfer.updated. There is no transfer.paid or transfer.failed —
+            // payout.paid/payout.failed belong to Payout objects (bank payouts
+            // from a connected account), not to platform -> mentor transfers.
+            // https://docs.stripe.com/api/events/types
             switch (eventType) {
                 case "account.updated" -> stripeConnectService.handleAccountUpdated(eventData);
+                case "transfer.created" -> stripeConnectService.handleTransferPaid(eventData);
                 case "transfer.reversed" -> stripeConnectService.handleTransferFailed(eventData);
                 default -> LOG.info("Ignoring unhandled Connect event: {}", eventType);
             }

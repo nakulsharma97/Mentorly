@@ -124,50 +124,29 @@ public class RazorpayPayoutController {
         String eventType = payload.get("event") instanceof String s ? s : "unknown";
         LOG.info("Processing Razorpay payout webhook: eventType={}, eventId={}", eventType, eventId);
 
-        // Extract the nested event data (transfer object)
-        Object dataObj = payload.get("data");
-        Map<String, Object> eventData = null;
-        if (dataObj instanceof Map<?, ?> dataMap) {
-            Object entityObj = dataMap.get("entity");
-            if (entityObj instanceof Map<?, ?> entityMap) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> casted = (Map<String, Object>) entityMap;
-                eventData = casted;
-            }
-        }
-
-        // Also handle account.updated events (nested differently)
-        if (eventData == null && dataObj instanceof Map<?, ?> dataMap) {
-            Object paymentObj = dataMap.get("transfer");
-            if (paymentObj instanceof Map<?, ?> transferMap) {
-                Object entityObj = transferMap.get("entity");
-                if (entityObj instanceof Map<?, ?> entityMap) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> casted = (Map<String, Object>) entityMap;
-                    eventData = casted;
-                }
-            }
-        }
+        // Razorpay nests the affected object as
+        // "payload": {"<entity>": {"entity": {...}}} — for example
+        // "payload": {"transfer": {"entity": {...}}}.
+        // Reference: https://razorpay.com/docs/webhooks/route (sample payloads).
+        // "data" is kept as a fallback for locally generated payloads.
+        Map<String, Object> transferData = extractEntity(payload, "transfer");
+        Map<String, Object> accountData = extractEntity(payload, "account");
 
         try {
             switch (eventType) {
                 case "transfer.processed":
-                    if (eventData != null) {
-                        razorpayRouteService.handleTransferPaid(eventData);
+                    if (transferData != null) {
+                        razorpayRouteService.handleTransferPaid(transferData);
                     }
                     break;
                 case "transfer.failed":
-                    if (eventData != null) {
-                        razorpayRouteService.handleTransferFailed(eventData);
+                    if (transferData != null) {
+                        razorpayRouteService.handleTransferFailed(transferData);
                     }
                     break;
                 case "account.updated":
-                    Object accountDataObj = payload.get("data");
-                    if (accountDataObj instanceof Map<?, ?> dm
-                            && dm.get("entity") instanceof Map<?, ?> entityMap) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> accountEvent = (Map<String, Object>) entityMap;
-                        razorpayRouteService.handleAccountUpdated(accountEvent);
+                    if (accountData != null) {
+                        razorpayRouteService.handleAccountUpdated(accountData);
                     }
                     break;
                 default:
@@ -184,5 +163,25 @@ public class RazorpayPayoutController {
         }
 
         return new ApiResponse<>("Payout webhook processed", eventType);
+    }
+
+    /**
+     * Pulls {@code payload.<entity>.entity} (Razorpay) out of an event body,
+     * falling back to the legacy {@code data.<entity>.entity} shape.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> extractEntity(Map<String, Object> payload, String entityKey) {
+        Object container = payload.get("payload");
+        if (!(container instanceof Map<?, ?>)) {
+            container = payload.get("data");
+        }
+        if (!(container instanceof Map<?, ?> containerMap)) {
+            return null;
+        }
+        Object wrapper = containerMap.get(entityKey);
+        if (wrapper instanceof Map<?, ?> wrapperMap && wrapperMap.get("entity") instanceof Map<?, ?> entity) {
+            return (Map<String, Object>) entity;
+        }
+        return null;
     }
 }

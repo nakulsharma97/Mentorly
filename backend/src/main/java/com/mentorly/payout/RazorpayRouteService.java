@@ -479,8 +479,10 @@ public class RazorpayRouteService {
 
         ledgerRepository.findByGatewayTransferId(transferId)
                 .ifPresent(entry -> {
-                    if (entry.getPayoutStatus() == PayoutStatus.COMPLETED) {
-                        LOG.info("Razorpay payout already completed: transferId={}", transferId);
+                    if (entry.getPayoutStatus() == PayoutStatus.COMPLETED
+                            || entry.getPayoutStatus() == PayoutStatus.FAILED) {
+                        LOG.info("Razorpay payout already in terminal state: transferId={}, status={}",
+                                transferId, entry.getPayoutStatus());
                         return;
                     }
                     entry.setPayoutStatus(PayoutStatus.COMPLETED);

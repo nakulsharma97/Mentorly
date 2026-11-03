@@ -3,12 +3,20 @@ package com.mentorly.payout;
 import com.mentorly.notification.EmailNotificationService;
 import com.mentorly.payment.WebhookEvent;
 import com.mentorly.payment.WebhookEventRepository;
+import com.mentorly.user.User;
+import com.mentorly.user.UserRepository;
+import com.mentorly.user.UserRole;
+import com.mentorly.wallet.PayoutStatus;
+import com.mentorly.wallet.WalletLedgerEntry;
+import com.mentorly.wallet.WalletLedgerEntryRepository;
+import com.mentorly.wallet.WalletTransactionType;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -16,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -89,6 +98,15 @@ class PayoutWebhookIntegrationTest {
     @Autowired
     private WebhookEventRepository webhookEventRepository;
 
+    @Autowired
+    private WalletLedgerEntryRepository ledgerRepository;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
     // ── Stripe Connect: security path ──────────────────────────────────
 
     @Test
@@ -131,6 +149,9 @@ class PayoutWebhookIntegrationTest {
                         .header("X-Razorpay-Event-Id", "evt_rzp_anon")
                         .content(body))
                 .andExpect(status().isOk());
+
+        // The account object must come from Razorpay's "payload" wrapper.
+        verify(razorpayRouteService, times(1)).handleAccountUpdated(any());
     }
 
     @Test
@@ -148,6 +169,81 @@ class PayoutWebhookIntegrationTest {
                         .header("x-razorpay-signature", "deadbeef")
                         .content(razorpayAccountUpdatedBody("evt_rzp_bad")))
                 .andExpect(status().isBadRequest());
+    }
+
+    // ── Event names and payload shapes (from the gateway docs) ────────
+
+    @Test
+    void razorpayTransferProcessedPayloadMarksPayoutCompleted() throws Exception {
+        WalletLedgerEntry payout = seedPayout("trf_EB1gHgrzOZff6d", PayoutStatus.PROCESSING);
+        String body = razorpayTransferBody("transfer.processed", "processed", "trf_EB1gHgrzOZff6d");
+
+        mockMvc.perform(post(RAZORPAY_PAYOUT_PATH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("x-razorpay-signature", hmacHex(RAZORPAY_SECRET, body))
+                        .header("X-Razorpay-Event-Id", "evt_rzp_processed")
+                        .content(body))
+                .andExpect(status().isOk());
+
+        assertEquals(PayoutStatus.COMPLETED, reload(payout).getPayoutStatus(),
+                "payload.transfer.entity must reach handleTransferPaid");
+    }
+
+    @Test
+    void razorpayTransferFailedPayloadReversesThePayout() throws Exception {
+        WalletLedgerEntry payout = seedPayout("trf_failed_doc_1", PayoutStatus.PROCESSING);
+        String body = razorpayTransferBody("transfer.failed", "failed", "trf_failed_doc_1");
+
+        mockMvc.perform(post(RAZORPAY_PAYOUT_PATH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("x-razorpay-signature", hmacHex(RAZORPAY_SECRET, body))
+                        .header("X-Razorpay-Event-Id", "evt_rzp_failed")
+                        .content(body))
+                .andExpect(status().isOk());
+
+        assertEquals(PayoutStatus.FAILED, reload(payout).getPayoutStatus());
+        assertEquals(1, reversalCount(payout));
+    }
+
+    @Test
+    void stripeTransferCreatedPayloadMarksPayoutCompleted() throws Exception {
+        WalletLedgerEntry payout = seedPayout("tr_created_doc_1", PayoutStatus.PROCESSING);
+        String body = stripeTransferBody("evt_stripe_created", "transfer.created", "tr_created_doc_1");
+
+        mockMvc.perform(post(STRIPE_CONNECT_PATH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Stripe-Signature", stripeSignature(body, STRIPE_SECRET))
+                        .content(body))
+                .andExpect(status().isOk());
+
+        assertEquals(PayoutStatus.COMPLETED, reload(payout).getPayoutStatus());
+    }
+
+    @Test
+    void stripeTransferReversedAfterCreationReversesExactlyOnce() throws Exception {
+        WalletLedgerEntry payout = seedPayout("tr_reversed_doc_1", PayoutStatus.PROCESSING);
+
+        String created = stripeTransferBody("evt_stripe_rev_created", "transfer.created", "tr_reversed_doc_1");
+        mockMvc.perform(post(STRIPE_CONNECT_PATH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Stripe-Signature", stripeSignature(created, STRIPE_SECRET))
+                        .content(created))
+                .andExpect(status().isOk());
+        assertEquals(PayoutStatus.COMPLETED, reload(payout).getPayoutStatus());
+
+        // Two *different* events for the same reversal must still refund once.
+        for (String eventId : List.of("evt_stripe_rev_1", "evt_stripe_rev_2")) {
+            String reversed = stripeTransferBody(eventId, "transfer.reversed", "tr_reversed_doc_1");
+            mockMvc.perform(post(STRIPE_CONNECT_PATH)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .header("Stripe-Signature", stripeSignature(reversed, STRIPE_SECRET))
+                            .content(reversed))
+                    .andExpect(status().isOk());
+        }
+
+        assertEquals(PayoutStatus.FAILED, reload(payout).getPayoutStatus());
+        assertEquals(1, reversalCount(payout));
+        assertEquals(0, new BigDecimal("100.00").compareTo(latestBalance(payout)));
     }
 
     // ── Deduplication and retry semantics ─────────────────────────────
@@ -274,6 +370,100 @@ class PayoutWebhookIntegrationTest {
                   }
                 }
                 """.formatted(eventId, eventId);
+    }
+
+    private static String razorpayTransferBody(String event, String status, String transferId) {
+        // Shape taken from https://razorpay.com/docs/webhooks/route sample payloads.
+        return """
+                {
+                  "entity": "event",
+                  "account_id": "acc_CJoeHMNpi0nC7k",
+                  "event": "%s",
+                  "contains": ["transfer"],
+                  "payload": {
+                    "transfer": {
+                      "entity": {
+                        "id": "%s",
+                        "entity": "transfer",
+                        "status": "%s",
+                        "settlement_status": null,
+                        "source": "order_EB1gHfAfmr65cS",
+                        "recipient": "acc_CNo3jSI8OkFJJJ",
+                        "amount": 5000,
+                        "currency": "INR",
+                        "amount_reversed": 0,
+                        "fees": 1,
+                        "tax": 0,
+                        "on_hold": false,
+                        "created_at": 1580461276,
+                        "processed_at": 1580461335
+                      }
+                    }
+                  },
+                  "created_at": 1580461335
+                }
+                """.formatted(event, transferId, status);
+    }
+
+    private static String stripeTransferBody(String eventId, String type, String transferId) {
+        boolean reversed = "transfer.reversed".equals(type);
+        return """
+                {
+                  "id": "%s",
+                  "object": "event",
+                  "type": "%s",
+                  "data": {
+                    "object": {
+                      "id": "%s",
+                      "object": "transfer",
+                      "amount": 5000,
+                      "currency": "inr",
+                      "reversed": %s,
+                      "amount_reversed": %d
+                    }
+                  }
+                }
+                """.formatted(eventId, type, transferId, reversed, reversed ? 5000 : 0);
+    }
+
+    private WalletLedgerEntry seedPayout(String transferId, PayoutStatus status) {
+        User user = new User();
+        user.setEmail("payout+" + UUID.randomUUID() + "@example.com");
+        user.setPasswordHash(passwordEncoder.encode("Password123!"));
+        user.setRole(UserRole.MENTOR);
+        user.setUsername("wt" + UUID.randomUUID().toString().substring(0, 6));
+        user.setFullName("Webhook Tester");
+        user.setEnabled(true);
+        user = userRepository.save(user);
+
+        WalletLedgerEntry entry = new WalletLedgerEntry();
+        entry.setUser(user);
+        entry.setType(WalletTransactionType.WITHDRAWAL);
+        entry.setAmount(new BigDecimal("-50.00"));
+        entry.setBalanceAfter(new BigDecimal("50.00"));
+        entry.setCurrency("INR");
+        entry.setDescription("withdrawal");
+        entry.setGatewayTransferId(transferId);
+        entry.setPayoutStatus(status);
+        return ledgerRepository.save(entry);
+    }
+
+    private WalletLedgerEntry reload(WalletLedgerEntry payout) {
+        return ledgerRepository.findById(payout.getId()).orElseThrow();
+    }
+
+    private long reversalCount(WalletLedgerEntry payout) {
+        return ledgerRepository
+                .findByUserIdOrderByCreatedAtAscIdAsc(payout.getUser().getId()).stream()
+                .filter(entry -> "PAYOUT_REVERSAL".equals(entry.getReferenceType())
+                        && payout.getId().equals(entry.getReferenceId()))
+                .count();
+    }
+
+    private BigDecimal latestBalance(WalletLedgerEntry payout) {
+        return ledgerRepository.findFirstByUserIdOrderByCreatedAtDescIdDesc(payout.getUser().getId())
+                .map(WalletLedgerEntry::getBalanceAfter)
+                .orElse(BigDecimal.ZERO);
     }
 
     private static String razorpayAccountUpdatedBody(String eventId) {

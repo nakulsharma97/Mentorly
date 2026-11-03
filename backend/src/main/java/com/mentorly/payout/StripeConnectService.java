@@ -311,7 +311,13 @@ public class StripeConnectService {
     }
 
     /**
-     * Handle the transfer.paid event — mark payout as completed.
+     * Handle the {@code transfer.created} event — Stripe has no separate
+     * "transfer succeeded" event, so a created transfer is the settled state.
+     *
+     * <p>Reference: https://docs.stripe.com/api/events/types — transfer events
+     * are {@code transfer.created}, {@code transfer.reversed} and
+     * {@code transfer.updated}; {@code transfer.paid}/{@code transfer.failed}
+     * do not exist.</p>
      */
     @Transactional
     public void handleTransferPaid(Map<String, Object> eventData) {
@@ -320,6 +326,12 @@ public class StripeConnectService {
 
         ledgerRepository.findByGatewayTransferId(transferId)
                 .ifPresent(entry -> {
+                    if (entry.getPayoutStatus() == PayoutStatus.COMPLETED
+                            || entry.getPayoutStatus() == PayoutStatus.FAILED) {
+                        LOG.info("Stripe payout already in terminal state: transferId={}, status={}",
+                                transferId, entry.getPayoutStatus());
+                        return;
+                    }
                     entry.setPayoutStatus(PayoutStatus.COMPLETED);
                     ledgerRepository.save(entry);
                     LOG.info("Payout completed via webhook: transferId={}, ledgerEntryId={}",
@@ -328,7 +340,8 @@ public class StripeConnectService {
     }
 
     /**
-     * Handle the transfer.failed event — mark payout as failed and reverse the balance.
+     * Handle the {@code transfer.reversed} event — reverse the balance so the
+     * mentor is made whole when funds return to the platform.
      */
     @Transactional
     public void handleTransferFailed(Map<String, Object> eventData) {

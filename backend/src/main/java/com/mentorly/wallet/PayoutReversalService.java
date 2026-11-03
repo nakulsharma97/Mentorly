@@ -32,9 +32,13 @@ public class PayoutReversalService {
         User user = userRepository.findByIdWithLock(unlockedEntry.getUser().getId())
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
         WalletLedgerEntry entry = ledgerRepository.findByIdWithLock(ledgerEntryId).orElse(null);
+        // FAILED is terminal. COMPLETED is deliberately NOT terminal here: a
+        // gateway can reverse an already-settled transfer (Stripe sends
+        // transfer.reversed after transfer.created), and refusing that reversal
+        // would keep the mentor's money on the platform. The PAYOUT_REVERSAL
+        // existence check below still guarantees exactly one compensating entry.
         if (entry == null || entry.getType() != WalletTransactionType.WITHDRAWAL
-                || entry.getPayoutStatus() == PayoutStatus.FAILED
-                || entry.getPayoutStatus() == PayoutStatus.COMPLETED) {
+                || entry.getPayoutStatus() == PayoutStatus.FAILED) {
             return;
         }
 
