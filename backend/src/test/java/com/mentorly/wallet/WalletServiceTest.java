@@ -45,6 +45,12 @@ class WalletServiceTest {
     @Mock
     private RazorpayLinkedAccountRepository razorpayLinkedAccountRepository;
 
+    @Mock
+    private PayoutReversalService payoutReversalService;
+
+    @Mock
+    private WalletWithdrawalTransactionService withdrawalTransactionService;
+
     @InjectMocks
     private WalletService walletService;
 
@@ -54,11 +60,26 @@ class WalletServiceTest {
     private User user;
     private final Long userId = 42L;
     private final BigDecimal initialBalance = new BigDecimal("100.00");
+    private WalletWithdrawalTransactionService realWithdrawalTransactionService;
 
     @BeforeEach
     void setUp() {
         user = new User();
         user.setId(userId);
+        lenient().when(userRepository.findByIdWithLock(userId)).thenReturn(Optional.of(user));
+        realWithdrawalTransactionService = new WalletWithdrawalTransactionService(
+                ledgerRepository, userRepository, idempotencyKeyRepository);
+        lenient().when(withdrawalTransactionService.prepare(any(), any(), any()))
+                .thenAnswer(invocation -> realWithdrawalTransactionService.prepare(
+                        invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)));
+        lenient().doAnswer(invocation -> {
+            Long entryId = invocation.getArgument(0);
+            ledgerRepository.findById(entryId).ifPresent(entry -> {
+                entry.setPayoutStatus(PayoutStatus.FAILED);
+                ledgerRepository.save(entry);
+            });
+            return null;
+        }).when(payoutReversalService).reverseFailedPayout(any(), any());
         // Default: no Razorpay linked account — tests fall through to Stripe Connect
         lenient().when(razorpayLinkedAccountRepository.findByMentorId(userId)).thenReturn(Optional.empty());
     }
@@ -606,7 +627,8 @@ class WalletServiceTest {
     private void seedBalance(BigDecimal amount) {
         WalletLedgerEntry existing = new WalletLedgerEntry();
         existing.setBalanceAfter(amount);
-        when(ledgerRepository.findFirstByUserIdOrderByCreatedAtDescIdDesc(userId)).thenReturn(Optional.of(existing));
+        lenient().when(ledgerRepository.findFirstByUserIdOrderByCreatedAtDescIdDesc(userId))
+                .thenReturn(Optional.of(existing));
     }
 
     private void setupUserFound() {

@@ -1,6 +1,10 @@
 package com.mentorly.wallet;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,6 +24,8 @@ public interface WalletLedgerEntryRepository extends JpaRepository<WalletLedgerE
      */
     List<WalletLedgerEntry> findByUserIdOrderByCreatedAtDescIdDesc(Long userId);
 
+    List<WalletLedgerEntry> findByUserIdOrderByCreatedAtAscIdAsc(Long userId);
+
     /**
      * Current balance source: the single newest ledger row. Same tie-breaker
      * rationale as above — on equal timestamps the highest AUTO_INCREMENT id
@@ -30,4 +36,10 @@ public interface WalletLedgerEntryRepository extends JpaRepository<WalletLedgerE
 
     /** Find a withdrawal entry by its gateway transfer ID (Stripe or Razorpay). */
     Optional<WalletLedgerEntry> findByGatewayTransferId(String gatewayTransferId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM WalletLedgerEntry e WHERE e.id = :id")
+    Optional<WalletLedgerEntry> findByIdWithLock(@Param("id") Long id);
+
+    boolean existsByReferenceTypeAndReferenceId(String referenceType, Long referenceId);
 }

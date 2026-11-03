@@ -1,0 +1,67 @@
+package com.mentorly.wallet;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.mentorly.user.User;
+import com.mentorly.user.UserRepository;
+
+import java.math.BigDecimal;
+
+/**
+ * Applies a failed-payout reversal exactly once.
+ *
+ * <p>The user lock is taken before reading the balance so the reversal is
+ * serialized with every other wallet write for that user.</p>
+ */
+@Service
+@RequiredArgsConstructor
+public class PayoutReversalService {
+
+    private final WalletLedgerEntryRepository ledgerRepository;
+    private final UserRepository userRepository;
+
+    @Transactional
+    public void reverseFailedPayout(Long ledgerEntryId, String reason) {
+        WalletLedgerEntry unlockedEntry = ledgerRepository.findById(ledgerEntryId).orElse(null);
+        if (unlockedEntry == null || unlockedEntry.getUser() == null) {
+            return;
+        }
+
+        User user = userRepository.findByIdWithLock(unlockedEntry.getUser().getId())
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+        WalletLedgerEntry entry = ledgerRepository.findByIdWithLock(ledgerEntryId).orElse(null);
+        if (entry == null || entry.getType() != WalletTransactionType.WITHDRAWAL
+                || entry.getPayoutStatus() == PayoutStatus.FAILED
+                || entry.getPayoutStatus() == PayoutStatus.COMPLETED) {
+            return;
+        }
+
+        boolean alreadyReversed = ledgerRepository
+                .existsByReferenceTypeAndReferenceId("PAYOUT_REVERSAL", ledgerEntryId);
+        entry.setPayoutStatus(PayoutStatus.FAILED);
+        ledgerRepository.save(entry);
+        if (alreadyReversed) {
+            return;
+        }
+
+        BigDecimal currentBalance = ledgerRepository
+                .findFirstByUserIdOrderByCreatedAtDescIdDesc(user.getId())
+                .map(WalletLedgerEntry::getBalanceAfter)
+                .orElse(BigDecimal.ZERO);
+
+        WalletLedgerEntry reversal = new WalletLedgerEntry();
+        reversal.setUser(user);
+        reversal.setType(WalletTransactionType.REFUND);
+        reversal.setAmount(entry.getAmount().abs());
+        reversal.setBalanceAfter(currentBalance.add(entry.getAmount().abs()));
+        reversal.setCurrency(entry.getCurrency());
+        reversal.setDescription(reason == null || reason.isBlank()
+                ? "Reversal for failed payout"
+                : reason);
+        reversal.setReferenceType("PAYOUT_REVERSAL");
+        reversal.setReferenceId(ledgerEntryId);
+        ledgerRepository.save(reversal);
+    }
+}
