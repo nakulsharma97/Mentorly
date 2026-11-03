@@ -348,8 +348,6 @@ public class RazorpayRouteService {
             String transferId = transfer.get("id");
 
             ledgerEntry.setGatewayTransferId(transferId);
-            ledgerEntry.setPayoutStatus(PayoutStatus.PROCESSING);
-            ledgerEntry = ledgerRepository.save(ledgerEntry);
 
             LOG.info("Razorpay Transfer created: transferId={}, mentorId={}, amount={}, accountId={}",
                     transferId, mentor.getId(), amount, linkedAccount.getRazorpayAccountId());

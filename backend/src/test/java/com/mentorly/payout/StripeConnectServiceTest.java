@@ -207,7 +207,6 @@ class StripeConnectServiceTest {
         WalletLedgerEntry ledgerEntry = new WalletLedgerEntry();
         ledgerEntry.setId(100L);
         ledgerEntry.setUser(mentor);
-        when(ledgerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         try (MockedStatic<Transfer> transferStatic = mockStatic(Transfer.class)) {
             Transfer mockTransfer = mock(Transfer.class);
@@ -223,7 +222,8 @@ class StripeConnectServiceTest {
                     mentor, new BigDecimal("50.00"), ledgerEntry);
 
             assertEquals("tr_test_transfer_123", result.getGatewayTransferId());
-            assertEquals(PayoutStatus.PROCESSING, result.getPayoutStatus());
+            assertNull(result.getPayoutStatus(),
+                    "Gateway call must not persist the post-call status transaction");
             assertEquals("mentorly-payout-100", requestOptions.get().getIdempotencyKey());
         }
     }

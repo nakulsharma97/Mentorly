@@ -90,6 +90,12 @@ public class WalletWithdrawalTransactionService {
         return new WithdrawalPreparation(entry, false);
     }
 
+    @Transactional
+    public WalletLedgerEntry markProcessing(WalletLedgerEntry entry) {
+        entry.setPayoutStatus(PayoutStatus.PROCESSING);
+        return ledgerRepository.save(entry);
+    }
+
     private static void validate(WalletService.WithdrawRequest request) {
         if (request.amount() == null || request.amount().compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("Withdrawal amount must be greater than zero");

@@ -231,8 +231,6 @@ public class StripeConnectService {
             Transfer transfer = Transfer.create(params, requestOptions);
 
             ledgerEntry.setGatewayTransferId(transfer.getId());
-            ledgerEntry.setPayoutStatus(PayoutStatus.PROCESSING);
-            ledgerEntry = ledgerRepository.save(ledgerEntry);
 
             LOG.info("Stripe Transfer created: transferId={}, mentorId={}, amount={}, accountId={}",
                     transfer.getId(), mentor.getId(), amount, connectAccount.getStripeAccountId());

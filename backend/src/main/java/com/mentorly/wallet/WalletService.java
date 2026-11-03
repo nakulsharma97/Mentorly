@@ -106,22 +106,67 @@ public class WalletService {
             }
             throw new IllegalStateException("Payout transfer failed: " + e.getMessage(), e);
         }
+        try {
+            withdrawalTransactionService.markProcessing(entry);
+        } catch (RuntimeException e) {
+            // The gateway may already have accepted the transfer. Keep the
+            // committed reservation PENDING so reconciliation can resolve it.
+            throw new IllegalStateException(
+                    "Payout accepted but its local status could not be saved", e);
+        }
         return entry;
     }
 
-    private static boolean isDefiniteFailure(Exception error) {
-        Throwable current = error;
-        while (current != null) {
+    /**
+     * Classifies a gateway failure so the caller knows whether the money can be
+     * safely returned.
+     *
+     * <p><strong>Definite</strong> (reversal is safe): a gateway reply with a
+     * 4xx status other than 408/429, or a local validation/configuration error
+     * thrown before any HTTP request ({@link IllegalArgumentException}, or an
+     * {@link IllegalStateException} with no cause, e.g. "payouts are not
+     * enabled"). No transfer was created in either case.</p>
+     *
+     * <p><strong>Ambiguous</strong> (never auto-reverse): timeouts, connection
+     * and I/O failures, rate limits, gateway 5xx responses, and anything that
+     * cannot be classified. The gateway may have accepted the transfer, so
+     * reversing would credit the wallet for money that already left; the
+     * reservation stays PENDING for a webhook or reconciliation to settle.</p>
+     */
+    static boolean isDefiniteFailure(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
             if (current instanceof java.net.SocketTimeoutException
                     || current instanceof java.net.http.HttpTimeoutException
-                    || current instanceof java.util.concurrent.TimeoutException) {
+                    || current instanceof java.util.concurrent.TimeoutException
+                    || current instanceof java.net.ConnectException
+                    || current instanceof java.net.UnknownHostException
+                    || current instanceof java.io.IOException
+                    || current instanceof com.stripe.exception.ApiConnectionException
+                    || current instanceof com.stripe.exception.RateLimitException) {
                 return false;
             }
-            current = current.getCause();
+            if (current instanceof com.stripe.exception.ApiException stripeError) {
+                return isDefiniteHttpStatus(stripeError.getStatusCode());
+            }
+            if (current instanceof com.razorpay.RazorpayException razorpayError) {
+                return isDefiniteHttpStatus(razorpayError.getStatusCode());
+            }
+            if (current instanceof IllegalArgumentException) {
+                return true;
+            }
+            if (current instanceof IllegalStateException && current.getCause() == null) {
+                return true;
+            }
         }
-        String message = error.getMessage();
-        return message == null || (!message.toLowerCase(java.util.Locale.ROOT).contains("timeout")
-                && !message.toLowerCase(java.util.Locale.ROOT).contains("connection reset"));
+        // Unknown failure: assume the gateway might have moved money.
+        return false;
+    }
+
+    private static boolean isDefiniteHttpStatus(Integer statusCode) {
+        if (statusCode == null || statusCode == 408 || statusCode == 429) {
+            return false;
+        }
+        return statusCode >= 400 && statusCode < 500;
     }
 
 /**
