@@ -9,6 +9,7 @@ import com.mentorly.payment.Payment;
 import com.mentorly.payment.PaymentRepository;
 import com.mentorly.payment.PaymentService;
 import com.mentorly.payment.PaymentStatus;
+import com.mentorly.payment.PlatformFee;
 import com.mentorly.session.SessionStatus;
 import com.mentorly.session.SessionType;
 import com.mentorly.session.SkillSession;
@@ -29,7 +30,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -63,6 +63,10 @@ public class BookingLifecycleService {
     private final SessionRepository sessionRepository;
     private final BookingIdempotencyKeyRepository bookingIdempotencyKeyRepository;
     private final MeterRegistry meterRegistry;
+
+    /** Platform fee deducted from mentor payouts (was hardcoded as 10%). */
+    @org.springframework.beans.factory.annotation.Value("${app.booking.platform-fee-percent:10}")
+    private BigDecimal platformFeePercent = PlatformFee.DEFAULT_PERCENT;
 
     @Transactional
     public Booking confirmBooking(Long bookingId, User currentUser) {
@@ -534,6 +538,15 @@ public class BookingLifecycleService {
         return saved;
     }
 
+    /**
+     * Holds the escrow for an accepted booking.
+     *
+     * <p>Idempotent under the same locks as the release path: the booking row is
+     * already locked by {@link #acceptBooking}, and an existing payment row is
+     * re-read with a pessimistic lock so a concurrent gateway verification or a
+     * retry cannot produce a second payment (or a second wallet debit).
+     */
+    @Transactional
     public void holdEscrowForAcceptedBooking(Booking booking) {
         User learner = booking.getLearner();
         SkillSession session = booking.getSession();
@@ -556,8 +569,11 @@ public class BookingLifecycleService {
         // double-charge learners who also complete the gateway checkout.
         Payment existingPayment = booking.getPayment();
         if (existingPayment != null) {
+            Payment locked = existingPayment.getId() == null
+                    ? existingPayment
+                    : paymentRepository.findByIdWithLock(existingPayment.getId()).orElse(existingPayment);
             LOG.info("Payment already exists for booking {}, status={} — skipping wallet escrow",
-                    booking.getId(), existingPayment.getStatus());
+                    booking.getId(), locked.getStatus());
             return;
         }
 
@@ -890,17 +906,34 @@ public class BookingLifecycleService {
         return saved;
     }
 
+    /**
+     * Releases escrowed money to the mentor, exactly once.
+     *
+     * <p>The payment row is re-read with a pessimistic lock and its status is
+     * re-checked UNDER that lock before the mentor is credited, so two callers
+     * (a retry, a webhook, or two concurrent completions) cannot both pay out.
+     *
+     * <p>Lock order stays booking → payment → wallet: the caller already holds
+     * the booking lock, this method takes the payment lock, and the wallet/user
+     * lock is taken last inside {@link WalletService#addEntryForUser}.
+     */
+    @Transactional
     public void releaseEscrowForCompletedBooking(Booking booking) {
-        Payment payment = booking.getPayment();
-        if (payment == null || payment.getStatus() != PaymentStatus.ESCROWED) {
+        Payment existing = booking.getPayment();
+        if (existing == null || existing.getId() == null) {
             return;
         }
 
-        BigDecimal fee = payment.getAmount()
-                .multiply(BigDecimal.valueOf(0.10))
-                .setScale(2, RoundingMode.HALF_UP);
-        BigDecimal payout = payment.getAmount().subtract(fee)
-                .setScale(2, RoundingMode.HALF_UP);
+        Payment payment = paymentRepository.findByIdWithLock(existing.getId()).orElse(null);
+        if (payment == null || payment.getStatus() != PaymentStatus.ESCROWED) {
+            // Already released (or never escrowed): nothing to pay.
+            return;
+        }
+
+        BigDecimal feePercent = platformFeePercent == null
+                ? PlatformFee.DEFAULT_PERCENT
+                : platformFeePercent;
+        BigDecimal payout = PlatformFee.net(payment.getAmount(), feePercent);
 
         User mentor = booking.getSession().getMentor();
         SkillSession session = booking.getSession();
@@ -910,7 +943,8 @@ public class BookingLifecycleService {
                         payout,
                         "INR",
                         "Session payout: " + session.getTitle()
-                                + " (after 10% platform fee)",
+                                + " (after " + feePercent.stripTrailingZeros().toPlainString()
+                                + "% platform fee)",
                         "BOOKING",
                         booking.getId()));
 

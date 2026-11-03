@@ -15,7 +15,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,6 +54,7 @@ public class StoredFileService {
     private final BookingRepository bookingRepository;
     private final DirectConversationRepository directConversationRepository;
     private final SchedulerLockService schedulerLockService;
+    private final PlatformTransactionManager transactionManager;
 
     @Value("${app.files.expiration-days:30}")
     private int expirationDays;
@@ -207,28 +210,31 @@ public class StoredFileService {
      * abort the sweep.
      */
     @Scheduled(cron = "${app.files.cleanup-cron:0 30 3 * * *}")
-    @Transactional
     public void purgeExpired() {
         // Leader lock so only one instance (k8s replica) runs the nightly sweep.
-        schedulerLockService.runIfLeader("files-expired-purge", () -> {
-            List<StoredFile> expired = storedFileRepository.findByExpiresAtBefore(OffsetDateTime.now());
-            if (expired.isEmpty()) {
-                return;
-            }
-            int deletedFiles = 0;
-            int deletedRows = 0;
-            for (StoredFile file : expired) {
-                Path path = resolvePath(file);
-                try {
-                    boolean removed = Files.deleteIfExists(path);
-                    deletedFiles += removed ? 1 : 0;
-                } catch (Exception ex) {
-                    LOG.warn("Failed to delete expired file on disk: id={}, path={}", file.getId(), path, ex);
-                }
-                storedFileRepository.delete(file);
-                deletedRows++;
-            }
-            LOG.info("Purged {} expired files ({} rows deleted)", deletedFiles, deletedRows);
-        });
+        // The sweep runs in its own transaction inside the task so the lock is
+        // released only after the row deletes commit.
+        schedulerLockService.runIfLeader("files-expired-purge",
+                () -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                    List<StoredFile> expired = storedFileRepository.findByExpiresAtBefore(OffsetDateTime.now());
+                    if (expired.isEmpty()) {
+                        return;
+                    }
+                    int deletedFiles = 0;
+                    int deletedRows = 0;
+                    for (StoredFile file : expired) {
+                        Path path = resolvePath(file);
+                        try {
+                            boolean removed = Files.deleteIfExists(path);
+                            deletedFiles += removed ? 1 : 0;
+                        } catch (Exception ex) {
+                            LOG.warn("Failed to delete expired file on disk: id={}, path={}",
+                                    file.getId(), path, ex);
+                        }
+                        storedFileRepository.delete(file);
+                        deletedRows++;
+                    }
+                    LOG.info("Purged {} expired files ({} rows deleted)", deletedFiles, deletedRows);
+                }));
     }
 }

@@ -172,6 +172,47 @@ class BookingConcurrencyTest {
         }
     }
 
+    // ── (d) Two simultaneous escrow releases ─────────────────────────────────
+
+    /**
+     * Item 4: releasing escrow twice for the same payment must credit the mentor
+     * once. Before the fix the release path only checked
+     * {@code payment.getStatus() == ESCROWED} on an unlocked row, so two callers
+     * both credited the mentor and both flipped the status.
+     */
+    @Test
+    void simultaneousEscrowRelease_paysMentorExactlyOnce() throws Exception {
+        Long learnerId = learner.getId();
+        Long mentorId = mentor.getId();
+
+        for (int round = 0; round < RACE_ROUNDS; round++) {
+            credit(learnerId, new BigDecimal("200.00"));
+            Long bookingId = pendingBooking(new BigDecimal("100.00"));
+            bookingLifecycleService.handleStatusUpdate(bookingId, user(mentorId),
+                    BookingStatus.ACCEPTED, emailNotificationService);
+
+            assertThat(earningEntries(bookingId)).isEmpty();
+
+            race(
+                    () -> {
+                        bookingLifecycleService.releaseEscrowForCompletedBooking(
+                                bookingRepository.findById(bookingId).orElseThrow());
+                        return null;
+                    },
+                    () -> {
+                        bookingLifecycleService.releaseEscrowForCompletedBooking(
+                                bookingRepository.findById(bookingId).orElseThrow());
+                        return null;
+                    });
+
+            assertThat(earningEntries(bookingId))
+                    .as("round %d booking %d: one payout only", round, bookingId)
+                    .hasSize(1);
+            Payment payment = bookingRepository.findById(bookingId).orElseThrow().getPayment();
+            assertThat(payment.getStatus()).isEqualTo(com.mentorly.payment.PaymentStatus.RELEASED);
+        }
+    }
+
     // ── (c) Cancel racing accept ─────────────────────────────────────────────
 
     /**

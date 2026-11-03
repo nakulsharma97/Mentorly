@@ -11,6 +11,7 @@ import com.mentorly.payment.Payment;
 import com.mentorly.payment.PaymentRepository;
 import com.mentorly.payment.PaymentStatus;
 import com.mentorly.payment.PaymentService;
+import com.mentorly.payment.PlatformFee;
 import com.mentorly.session.SessionRepository;
 import com.mentorly.safety.UserReportRepository;
 import com.mentorly.user.User;
@@ -57,6 +58,10 @@ public class AdminService {
     private final AuthService authService;
     private final MentorVerificationRequestRepository mentorVerificationRepository;
     private final SessionWaitlistRepository waitlistRepository;
+
+    /** Platform fee deducted from mentor payouts (was hardcoded as 10%). */
+    @org.springframework.beans.factory.annotation.Value("${app.booking.platform-fee-percent:10}")
+    private BigDecimal platformFeePercent = PlatformFee.DEFAULT_PERCENT;
 
     // ════════════════════════════════════════════════
     //  Admin — User Deletion
@@ -174,7 +179,9 @@ public class AdminService {
 
     @Transactional
     public Payment refundPayment(User currentUser, Long paymentId, String reason) {
-        Payment payment = paymentRepository.findById(paymentId)
+        // Lock the row before the status check: two concurrent admin refunds
+        // must not both pass the ESCROWED check and credit the wallet twice.
+        Payment payment = paymentRepository.findByIdWithLock(paymentId)
                 .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
 
         if (payment.getStatus() != PaymentStatus.ESCROWED) {
@@ -205,7 +212,9 @@ public class AdminService {
 
     @Transactional
     public Payment releasePayment(User currentUser, Long paymentId) {
-        Payment payment = paymentRepository.findById(paymentId)
+        // Pessimistic lock + status check under the lock: two concurrent admin
+        // releases must pay the mentor once, not twice.
+        Payment payment = paymentRepository.findByIdWithLock(paymentId)
                 .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
 
         if (payment.getStatus() != PaymentStatus.ESCROWED) {
@@ -214,9 +223,9 @@ public class AdminService {
         }
 
         BigDecimal grossAmount = payment.getAmount() != null ? payment.getAmount() : BigDecimal.ZERO;
-        BigDecimal platformFee = grossAmount.multiply(BigDecimal.valueOf(0.10))
-                .setScale(2, java.math.RoundingMode.HALF_UP);
-        BigDecimal netToMentor = grossAmount.subtract(platformFee);
+        BigDecimal feePercent = platformFeePercent == null ? PlatformFee.DEFAULT_PERCENT : platformFeePercent;
+        BigDecimal platformFee = PlatformFee.fee(grossAmount, feePercent);
+        BigDecimal netToMentor = PlatformFee.net(grossAmount, feePercent);
 
         walletService.addEntryForUser(payment.getMentorId(), new WalletService.WalletEntryRequest(
                 com.mentorly.wallet.WalletTransactionType.EARNING,
@@ -231,7 +240,8 @@ public class AdminService {
                 "Payout released",
                 "A payout has been released to your wallet.\n\n"
                         + "• Gross amount: " + grossAmount + "\n"
-                        + "• Platform fee (10%): " + platformFee + "\n"
+                        + "• Platform fee (" + feePercent.stripTrailingZeros().toPlainString()
+                        + "%): " + platformFee + "\n"
                         + "• Net amount credited: " + netToMentor + "\n\n"
                         + "You can withdraw the funds from your wallet dashboard.",
                 payment.getId());

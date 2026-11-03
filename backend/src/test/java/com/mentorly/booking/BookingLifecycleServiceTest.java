@@ -402,6 +402,7 @@ class BookingLifecycleServiceTest {
         Payment escrow = Payment.builder().id(200L).amount(new BigDecimal("100.00"))
                 .status(PaymentStatus.ESCROWED).build();
         booking.setPayment(escrow);
+        when(paymentRepository.findByIdWithLock(200L)).thenReturn(Optional.of(escrow));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.completeBooking(100L, admin);
@@ -548,6 +549,7 @@ class BookingLifecycleServiceTest {
                 .status(PaymentStatus.ESCROWED)
                 .build();
         booking.setPayment(escrowedPayment);
+        when(paymentRepository.findByIdWithLock(200L)).thenReturn(Optional.of(escrowedPayment));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         bookingLifecycleService.releaseEscrowForCompletedBooking(booking);
@@ -692,6 +694,7 @@ class BookingLifecycleServiceTest {
         // Completing a booking needs a real payment escrowed for releaseEscrow to proceed
         Payment escrow = Payment.builder().id(200L).amount(new BigDecimal("100.00")).status(PaymentStatus.ESCROWED).build();
         booking.setPayment(escrow);
+        when(paymentRepository.findByIdWithLock(200L)).thenReturn(Optional.of(escrow));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingLifecycleService.handleStatusUpdate(100L, admin,

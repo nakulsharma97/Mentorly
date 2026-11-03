@@ -293,7 +293,7 @@ class WalletServiceTest {
             if (e.getId() == null) e.setId(100L);
             return e;
         });
-        // findById must return the entry so markPayoutFailed can update it
+        // findById must return the entry so the reversal path can read it
         when(ledgerRepository.findById(100L)).thenReturn(Optional.of(savedEntry));
         when(stripeConnectService.transferToMentor(eq(user), any(), any()))
                 .thenThrow(new IllegalStateException("Payout transfer failed: insufficient funds"));
@@ -304,11 +304,11 @@ class WalletServiceTest {
         // Should throw because the Stripe transfer failed
         assertThrows(IllegalStateException.class, () -> walletService.withdraw(user, req, "idem-key-6"));
 
-        // markPayoutFailed was called in a REQUIRES_NEW transaction —
+        // The failure path reverses the payout in its own transaction —
         // verify the entry was saved with FAILED status
         verify(ledgerRepository, atLeastOnce()).save(entryCaptor.capture());
         List<WalletLedgerEntry> savedEntries = entryCaptor.getAllValues();
-        // The last save should have FAILED status (from markPayoutFailed)
+        // The last save should have FAILED status (from the reversal path)
         WalletLedgerEntry lastSaved = savedEntries.get(savedEntries.size() - 1);
         assertEquals(PayoutStatus.FAILED, lastSaved.getPayoutStatus());
     }
@@ -597,8 +597,8 @@ class WalletServiceTest {
         assertThrows(IllegalStateException.class,
                 () -> walletService.withdraw(user, req, "fail-test-key"));
 
-        // The FAILED status should have been persisted by markPayoutFailed
-        // (in a REQUIRES_NEW transaction that survives the outer rollback)
+        // The FAILED status is persisted by the reversal path in its own
+        // transaction, which does not depend on the reservation's transaction
         assertEquals(PayoutStatus.FAILED, savedEntry.getPayoutStatus());
 
         // The ledger entry should still exist (not rolled back)

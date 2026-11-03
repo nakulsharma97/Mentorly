@@ -114,6 +114,7 @@ class BookingCompletionConfirmationTest {
     void confirmSessionCompletion_bothConfirm_completesBooking() {
         when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(bookingRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentRepository.findByIdWithLock(200L)).thenReturn(Optional.of(escrowedPayment));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         // Learner confirms first

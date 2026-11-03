@@ -229,6 +229,31 @@ class StripeConnectServiceTest {
     }
 
     @Test
+    void transferToMentorReusesTheSameIdempotencyKeyAcrossAttempts() {
+        when(connectAccountRepository.findByMentorId(42L)).thenReturn(Optional.of(existingAccount));
+        existingAccount.setPayoutsEnabled(true);
+
+        WalletLedgerEntry ledgerEntry = new WalletLedgerEntry();
+        ledgerEntry.setId(321L);
+
+        try (MockedStatic<Transfer> transferStatic = mockStatic(Transfer.class)) {
+            Transfer mockTransfer = mock(Transfer.class);
+            java.util.List<String> keys = new java.util.ArrayList<>();
+            transferStatic.when(() -> Transfer.create(any(TransferCreateParams.class),
+                    any(RequestOptions.class))).thenAnswer(invocation -> {
+                        keys.add(((RequestOptions) invocation.getArgument(1)).getIdempotencyKey());
+                        return mockTransfer;
+                    });
+            when(mockTransfer.getId()).thenReturn("tr_same_key");
+
+            stripeConnectService.transferToMentor(mentor, new BigDecimal("50.00"), ledgerEntry);
+            stripeConnectService.transferToMentor(mentor, new BigDecimal("50.00"), ledgerEntry);
+
+            assertEquals(java.util.List.of("mentorly-payout-321", "mentorly-payout-321"), keys);
+        }
+    }
+
+    @Test
     void transferToMentorRejectsWhenNoAccount() {
         when(connectAccountRepository.findByMentorId(42L)).thenReturn(Optional.empty());
 

@@ -5,6 +5,7 @@ import com.mentorly.admin.AdminSettingRepository;
 import com.mentorly.config.ClientIpResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.Optional;
 
@@ -25,7 +26,8 @@ class AuditLogServiceTest {
         adminSettingRepository = mock(AdminSettingRepository.class);
         // Proxy headers are not trusted in unit tests (trusted-proxy off).
         auditLogService = new AuditLogService(auditLogRepository, adminSettingRepository,
-                new ClientIpResolver(false), mock(SchedulerLockService.class));
+                new ClientIpResolver(false), mock(SchedulerLockService.class),
+                mock(PlatformTransactionManager.class));
     }
 
     private void stubRetentionSetting(String rawValue) {

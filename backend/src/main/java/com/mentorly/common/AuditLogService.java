@@ -10,7 +10,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -32,6 +34,7 @@ public class AuditLogService {
     private final AdminSettingRepository adminSettingRepository;
     private final ClientIpResolver clientIpResolver;
     private final SchedulerLockService schedulerLockService;
+    private final PlatformTransactionManager transactionManager;
 
     /**
      * The injected resolver, mirrored to a static field so the widely-used
@@ -414,18 +417,22 @@ public class AuditLogService {
     @Scheduled(cron = "0 15 3 * * *")
     public void nightlyRetentionPurge() {
         // Leader lock so only one instance (k8s replica) runs the retention sweep.
-        schedulerLockService.runIfLeader("audit-retention-purge", () -> {
-            try {
-                int days = configuredRetentionDays();
-                OffsetDateTime cutoff = OffsetDateTime.now().minusDays(days);
-                int removed = auditLogRepository.purgeOlderThan(cutoff);
-                if (removed > 0) {
-                    log.info("Nightly audit retention: purged {} entries older than {} days", removed, days);
-                }
-            } catch (Exception e) {
-                log.warn("Nightly audit retention purge failed", e);
-            }
-        });
+        // The purge runs in its own transaction inside the task so the lock is
+        // released only after the delete commits.
+        schedulerLockService.runIfLeader("audit-retention-purge",
+                () -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                    try {
+                        int days = configuredRetentionDays();
+                        OffsetDateTime cutoff = OffsetDateTime.now().minusDays(days);
+                        int removed = auditLogRepository.purgeOlderThan(cutoff);
+                        if (removed > 0) {
+                            log.info("Nightly audit retention: purged {} entries older than {} days",
+                                    removed, days);
+                        }
+                    } catch (Exception e) {
+                        log.warn("Nightly audit retention purge failed", e);
+                    }
+                }));
     }
 
     /**
