@@ -3,6 +3,12 @@ package com.mentorly.config;
 import com.mentorly.common.ProfileCompletionGuard;
 import com.mentorly.notification.EmailNotificationService;
 import com.mentorly.user.User;
+import com.mentorly.wallet.WalletLedgerEntry;
+import com.mentorly.wallet.WalletService;
+import java.math.BigDecimal;
+import org.springframework.http.MediaType;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +67,9 @@ class SecurityConfigIntegrationTest {
 
     @MockBean
     private ProfileCompletionGuard profileCompletionGuard;
+
+    @MockBean
+    private WalletService walletService;
 
     @Autowired
     private MockMvc mockMvc;
@@ -176,6 +185,70 @@ class SecurityConfigIntegrationTest {
     void sharedLearnerRoute_rejectsAnonymous() throws Exception {
         mockMvc.perform(get("/api/v1/notifications/unread-count"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  /api/v1/wallet/withdraw has no role rule (investigation)
+    //
+    //  These tests pin today's behaviour, not a desired policy: SecurityConfig
+    //  has no matcher for /api/v1/wallet/**, so every authenticated role can
+    //  reach the withdrawal endpoint. WalletService is mocked to isolate the
+    //  URL rule from gateway/payout behaviour.
+    // ═══════════════════════════════════════════════════════════
+
+    @Test
+    void withdrawEndpoint_allowsLearner() throws Exception {
+        when(walletService.withdraw(any(User.class), any(), any())).thenReturn(sampleEntry());
+
+        mockMvc.perform(post("/api/v1/wallet/withdraw")
+                        .header("Idempotency-Key", "learner-key-123")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .with(user(learner))
+                        .content("{\"amount\":50.00,\"paymentMethod\":\"razorpay\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void withdrawEndpoint_allowsMentor() throws Exception {
+        when(walletService.withdraw(any(User.class), any(), any())).thenReturn(sampleEntry());
+
+        mockMvc.perform(post("/api/v1/wallet/withdraw")
+                        .header("Idempotency-Key", "mentor-key-123")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .with(user(mentor))
+                        .content("{\"amount\":50.00,\"paymentMethod\":\"razorpay\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void withdrawEndpoint_allowsAdmin() throws Exception {
+        when(walletService.withdraw(any(User.class), any(), any())).thenReturn(sampleEntry());
+
+        mockMvc.perform(post("/api/v1/wallet/withdraw")
+                        .header("Idempotency-Key", "admin-key-123")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .with(user(admin))
+                        .content("{\"amount\":50.00,\"paymentMethod\":\"razorpay\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void withdrawEndpoint_rejectsAnonymous() throws Exception {
+        mockMvc.perform(post("/api/v1/wallet/withdraw")
+                        .header("Idempotency-Key", "anonymous-key-123")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":50.00,\"paymentMethod\":\"razorpay\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private static WalletLedgerEntry sampleEntry() {
+        WalletLedgerEntry entry = new WalletLedgerEntry();
+        entry.setId(1L);
+        entry.setAmount(new BigDecimal("-50.00"));
+        entry.setBalanceAfter(new BigDecimal("50.00"));
+        entry.setCurrency("INR");
+        entry.setDescription("Withdrawal");
+        return entry;
     }
 
     // ═══════════════════════════════════════════════════════════
