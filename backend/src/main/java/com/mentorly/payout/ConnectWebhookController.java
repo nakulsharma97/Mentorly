@@ -3,6 +3,9 @@ package com.mentorly.payout;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mentorly.common.ApiResponse;
+import com.mentorly.payment.WebhookEvent;
+import com.mentorly.payment.WebhookEventIdResolver;
+import com.mentorly.payment.WebhookEventRepository;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +31,7 @@ public class ConnectWebhookController {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private final StripeConnectService stripeConnectService;
+    private final WebhookEventRepository webhookEventRepository;
 
     /**
      * Stripe Connect webhook endpoint. Signature is verified using the
@@ -57,15 +61,36 @@ public class ConnectWebhookController {
 
         String eventType = payload.get("type") instanceof String s ? s : "unknown";
         LOG.info("Processing Connect webhook: eventType={}", eventType);
+        String eventId = WebhookEventIdResolver.resolve(null, payload);
+        if (eventId != null && !eventId.isBlank()) {
+            int inserted = webhookEventRepository.insertIfAbsent(
+                    "stripe-connect", eventId, eventType, java.time.OffsetDateTime.now());
+            if (inserted == 0) {
+                WebhookEvent existing = webhookEventRepository
+                        .findByGatewayAndEventId("stripe-connect", eventId).orElse(null);
+                if (existing == null || !"FAILED".equals(existing.getProcessingStatus())) {
+                    return new ApiResponse<>("Duplicate event acknowledged", "duplicate");
+                }
+            }
+        }
 
         Object dataObj = payload.get("data");
         Map<String, Object> eventData = extractEventData(dataObj);
-
-        switch (eventType) {
-            case "account.updated" -> stripeConnectService.handleAccountUpdated(eventData);
-            case "transfer.paid" -> stripeConnectService.handleTransferPaid(eventData);
-            case "transfer.failed" -> stripeConnectService.handleTransferFailed(eventData);
-            default -> LOG.info("Ignoring unhandled Connect event: {}", eventType);
+        try {
+            switch (eventType) {
+                case "account.updated" -> stripeConnectService.handleAccountUpdated(eventData);
+                case "transfer.reversed" -> stripeConnectService.handleTransferFailed(eventData);
+                default -> LOG.info("Ignoring unhandled Connect event: {}", eventType);
+            }
+            if (eventId != null && !eventId.isBlank()) {
+                webhookEventRepository.markProcessed("stripe-connect", eventId,
+                        java.time.OffsetDateTime.now());
+            }
+        } catch (RuntimeException ex) {
+            if (eventId != null && !eventId.isBlank()) {
+                webhookEventRepository.markFailed("stripe-connect", eventId);
+            }
+            throw ex;
         }
 
         return new ApiResponse<>("Connect webhook processed", eventType);

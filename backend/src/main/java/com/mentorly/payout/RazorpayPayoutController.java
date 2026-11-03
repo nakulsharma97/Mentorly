@@ -10,7 +10,6 @@ import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -107,20 +106,17 @@ public class RazorpayPayoutController {
 
         // DB-backed deduplication — uses "razorpay" as gateway name for consistency
         if (eventId != null && !eventId.isBlank()) {
-            if (webhookEventRepository.existsByGatewayAndEventId("razorpay", eventId)) {
-                LOG.info("Duplicate payout webhook event ignored: eventId={}", eventId);
-                return new ApiResponse<>("Duplicate event acknowledged", "duplicate");
-            }
-            WebhookEvent event = new WebhookEvent();
-            event.setGateway("razorpay");
-            event.setEventId(eventId);
-            event.setEventType(payload.get("event") instanceof String s ? s : "unknown");
-            event.setReceivedAt(OffsetDateTime.now());
-            try {
-                webhookEventRepository.save(event);
-            } catch (DataIntegrityViolationException e) {
-                LOG.info("Duplicate payout webhook (race condition): eventId={}", eventId);
-                return new ApiResponse<>("Duplicate event acknowledged", "duplicate");
+            int inserted = webhookEventRepository.insertIfAbsent(
+                    "razorpay", eventId,
+                    payload.get("event") instanceof String s ? s : "unknown",
+                    OffsetDateTime.now());
+            if (inserted == 0) {
+                WebhookEvent existing = webhookEventRepository
+                        .findByGatewayAndEventId("razorpay", eventId).orElse(null);
+                if (existing == null || !"FAILED".equals(existing.getProcessingStatus())) {
+                    LOG.info("Duplicate payout webhook event ignored: eventId={}", eventId);
+                    return new ApiResponse<>("Duplicate event acknowledged", "duplicate");
+                }
             }
         }
 
@@ -153,29 +149,38 @@ public class RazorpayPayoutController {
             }
         }
 
-        switch (eventType) {
-            case "transfer.processed":
-            case "transfer.paid":
-                if (eventData != null) {
-                    razorpayRouteService.handleTransferPaid(eventData);
-                }
-                break;
-            case "transfer.failed":
-                if (eventData != null) {
-                    razorpayRouteService.handleTransferFailed(eventData);
-                }
-                break;
-            case "account.updated":
-                // Account events have the account entity at data.entity
-                Object accountDataObj = payload.get("data");
-                if (accountDataObj instanceof Map<?, ?> dm && dm.get("entity") instanceof Map<?, ?> entityMap) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> accountEvent = (Map<String, Object>) entityMap;
-                    razorpayRouteService.handleAccountUpdated(accountEvent);
-                }
-                break;
-            default:
-                LOG.info("Ignoring unhandled Razorpay payout event: {}", eventType);
+        try {
+            switch (eventType) {
+                case "transfer.processed":
+                    if (eventData != null) {
+                        razorpayRouteService.handleTransferPaid(eventData);
+                    }
+                    break;
+                case "transfer.failed":
+                    if (eventData != null) {
+                        razorpayRouteService.handleTransferFailed(eventData);
+                    }
+                    break;
+                case "account.updated":
+                    Object accountDataObj = payload.get("data");
+                    if (accountDataObj instanceof Map<?, ?> dm
+                            && dm.get("entity") instanceof Map<?, ?> entityMap) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> accountEvent = (Map<String, Object>) entityMap;
+                        razorpayRouteService.handleAccountUpdated(accountEvent);
+                    }
+                    break;
+                default:
+                    LOG.info("Ignoring unhandled Razorpay payout event: {}", eventType);
+            }
+            if (eventId != null && !eventId.isBlank()) {
+                webhookEventRepository.markProcessed("razorpay", eventId, OffsetDateTime.now());
+            }
+        } catch (RuntimeException ex) {
+            if (eventId != null && !eventId.isBlank()) {
+                webhookEventRepository.markFailed("razorpay", eventId);
+            }
+            throw ex;
         }
 
         return new ApiResponse<>("Payout webhook processed", eventType);
