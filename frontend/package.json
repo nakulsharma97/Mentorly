@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@sentry/react": "^8.55.2",
+    "@stomp/stompjs": "^7.5.0",
     "@stripe/react-stripe-js": "^6.8.2",
     "@stripe/stripe-js": "^9.14.0",
     "axios": "^1.7.7",

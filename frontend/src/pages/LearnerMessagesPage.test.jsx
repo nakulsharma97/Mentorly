@@ -29,6 +29,8 @@ class MockWebSocket {
   onerror = null;
   /** Sent payloads recorded for assertions. */
   sentMessages = [];
+  /** Monotonic id for server MESSAGE frames. */
+  _messageSeq = 0;
 
   constructor(url) {
     this.url = url;
@@ -53,14 +55,100 @@ class MockWebSocket {
     if (this.onopen) {
       this.onopen(new Event("open"));
     }
+    // The STOMP client writes its CONNECT frame synchronously from onopen;
+    // answering CONNECTED completes the session so subscriptions are created.
+    this._stompConnected();
   }
 
   _receive(payload) {
+    this._receiveRaw(JSON.stringify(payload));
+  }
+
+  _receiveRaw(data) {
     if (this.onmessage) {
-      this.onmessage(
-        new MessageEvent("message", { data: JSON.stringify(payload) }),
-      );
+      this.onmessage(new MessageEvent("message", { data }));
     }
+  }
+
+  /** Completes the STOMP handshake: replies CONNECTED to the client's CONNECT. */
+  _stompConnected() {
+    this._receiveRaw("CONNECTED\nversion:1.2\nheart-beat:0,0\n\n\u0000");
+  }
+
+  /** Parses every frame this socket sent into { command, headers, body }. */
+  _frames() {
+    return this.sentMessages
+      .map((raw) => {
+        if (typeof raw !== "string") return null;
+        const separator = raw.indexOf("\n\n");
+        const head = separator === -1 ? raw : raw.slice(0, separator);
+        const tail = separator === -1 ? "" : raw.slice(separator + 2);
+        const lines = head.split("\n");
+        const command = lines.shift();
+        if (!command) return null;
+        const headers = {};
+        for (const line of lines) {
+          const idx = line.indexOf(":");
+          if (idx > 0) headers[line.slice(0, idx)] = line.slice(idx + 1);
+        }
+        const body = tail.endsWith("\u0000") ? tail.slice(0, -1) : tail;
+        return { command, headers, body };
+      })
+      .filter(Boolean);
+  }
+
+  /** Returns the last SEND frame published to a destination, or null. */
+  _sentTo(destination) {
+    const frames = this._frames().filter(
+      (frame) =>
+        (frame.command === "SEND" || frame.command === "SUBSCRIBE") &&
+        frame.headers.destination === destination,
+    );
+    const sends = frames.filter((frame) => frame.command === "SEND");
+    return sends.length ? sends[sends.length - 1] : null;
+  }
+
+  /** Parsed bodies of every /app/chat.read SEND frame. */
+  _sentReadBodies() {
+    return this._frames()
+      .filter(
+        (frame) =>
+          frame.command === "SEND" && frame.headers.destination === "/app/chat.read",
+      )
+      .map((frame) => {
+        try {
+          return JSON.parse(frame.body);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  }
+
+  _subscriptionFor(destination) {
+    const sub = this._frames()
+      .reverse()
+      .find(
+        (frame) =>
+          frame.command === "SUBSCRIBE" &&
+          frame.headers.destination === destination,
+      );
+    return sub ? sub.headers.id : "sub-0";
+  }
+
+  /** Delivers a server MESSAGE frame for a subscribed destination. */
+  _stompMessage(destination, payload) {
+    this._messageSeq += 1;
+    const frame = [
+      "MESSAGE",
+      `subscription:${this._subscriptionFor(destination)}`,
+      `message-id:m-${this._messageSeq}`,
+      `destination:${destination}`,
+      "content-type:application/json",
+      "",
+      `${JSON.stringify(payload)}\u0000`,
+    ].join("\n");
+    this._receiveRaw(frame);
   }
 
   _close(code = 1000, reason = "test close") {
@@ -261,6 +349,13 @@ function setupDefaultHandlers() {
     http.put("*/api/v1/chat/booking/:id/read", () => {
       return HttpResponse.json({ message: "Messages marked read", data: null });
     }),
+    // Short-lived WebSocket token minted before every STOMP (re)connect.
+    http.post("*/api/v1/auth/ws-token", () => {
+      return HttpResponse.json({
+        message: "WebSocket token generated",
+        data: { token: "test-ws-token" },
+      });
+    }),
   );
 }
 
@@ -325,22 +420,21 @@ describe("LearnerMessagesPage — WebSocket integration", () => {
     // The first conversation should be auto-selected, which triggers WebSocket connect
     const ws = await waitForWebSocket();
 
-    // Verify WebSocket URL points to direct chat endpoint with correct conversation ID
-    expect(ws.url).toContain("/ws/chat/direct");
-    expect(ws.url).toContain("conversationId=1");
+    // A single STOMP endpoint serves every conversation kind; the conversation
+    // is identified by the subscribed destination, never by the URL.
+    expect(ws.url).toContain("/ws/stomp");
 
-    // Simulate WebSocket opening
+    // Complete the STOMP session (CONNECT → CONNECTED).
     act(() => {
       ws._open();
     });
 
-    // Verify READ message was sent over WebSocket
+    // The hook marks the open thread read through the app destination.
     await waitFor(() => {
-      expect(ws.sentMessages.length).toBeGreaterThan(0);
+      expect(ws._sentTo("/app/chat.read")).toBeTruthy();
     });
 
-    const readPayload = JSON.parse(ws.sentMessages[0]);
-    expect(readPayload.type).toBe("READ");
+    const readPayload = JSON.parse(ws._sentTo("/app/chat.read").body);
     expect(readPayload.conversationId).toBe(1);
   });
 
@@ -380,7 +474,7 @@ describe("LearnerMessagesPage — WebSocket integration", () => {
     };
 
     act(() => {
-      ws._receive(incomingMsg);
+      ws._stompMessage("/topic/conversation.1", incomingMsg);
     });
 
     // The new message should appear in the thread
@@ -402,7 +496,7 @@ describe("LearnerMessagesPage — WebSocket integration", () => {
 
     // Simulate typing indicator from the other user
     act(() => {
-      ws._receive({
+      ws._stompMessage("/topic/conversation.1/typing", {
         type: "TYPING",
         typingUserEmail: mentorUser.email,
         conversationId: 1,
@@ -435,7 +529,7 @@ describe("LearnerMessagesPage — WebSocket integration", () => {
 
     // Simulate READ_ACK (the other user read our messages)
     act(() => {
-      ws._receive({
+      ws._stompMessage("/topic/conversation.1", {
         type: "READ_ACK",
         readByEmail: mentorUser.email,
         conversationId: 1,
@@ -477,12 +571,12 @@ describe("LearnerMessagesPage — WebSocket integration", () => {
 
     const newWs = MockWebSocket.latest;
     expect(newWs).not.toBeNull();
-    expect(newWs.url).toContain("/ws/chat/direct");
-    expect(newWs.url).toContain("conversationId=1");
+    // Reconnects hit the same STOMP endpoint and re-subscribe in onConnect.
+    expect(newWs.url).toContain("/ws/stomp");
   });
 
-  // ── Test 7: WebSocket connects for booking conversations correctly ──
-  it("connects WebSocket for booking conversations with correct endpoint", async () => {
+  // ── Test 7: Session threads use the same STOMP endpoint ──
+  it("connects the STOMP endpoint for session conversations", async () => {
     // Override the default handlers: return empty direct conversations
     // so the booking conversation is auto-selected (it appears first in the merged list)
     server.use(
@@ -498,22 +592,36 @@ describe("LearnerMessagesPage — WebSocket integration", () => {
 
     await waitForLoaded();
 
+    // A single STOMP endpoint serves every conversation kind; the thread is
+    // identified by the SUBSCRIBE destination, never by the URL.
     const ws = await waitForWebSocket();
-
-    // Should connect to chat WebSocket endpoint
-    expect(ws.url).toContain("/ws/chat");
-    expect(ws.url).toMatch(/conversationId|bookingId/);
+    expect(ws.url).toContain("/ws/stomp");
 
     act(() => {
       ws._open();
     });
 
-    // Should send READ message
-    await waitFor(() => {
-      expect(ws.sentMessages.length).toBeGreaterThan(0);
-    });
+    const subscribed = ws
+      ._frames()
+      .filter((frame) => frame.command === "SUBSCRIBE")
+      .map((frame) => frame.headers.destination);
+    expect(
+      subscribed.some(
+        (destination) =>
+          destination.startsWith("/topic/booking.") ||
+          destination.startsWith("/topic/conversation."),
+      ),
+    ).toBe(true);
 
-    const readPayload = JSON.parse(ws.sentMessages[0]);
-    expect(readPayload.type).toBe("READ");
+    // The open thread is marked read via the STOMP app destination, using the
+    // identifier that matches the subscribed topic.
+    await waitFor(() => {
+      expect(ws._sentReadBodies().length).toBeGreaterThan(0);
+    });
+    const readBody = ws._sentReadBodies()[0];
+    expect(
+      Object.prototype.hasOwnProperty.call(readBody, "bookingId") ||
+        Object.prototype.hasOwnProperty.call(readBody, "conversationId"),
+    ).toBe(true);
   });
 });

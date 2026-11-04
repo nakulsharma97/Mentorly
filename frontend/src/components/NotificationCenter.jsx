@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import client from "../api/client";
+import { createStompClient, parseFrame } from "../api/stomp";
 import useUnreadNotifications from "../hooks/useUnreadNotifications";
 import useNotificationList from "../hooks/useNotificationList";
 import "./NotificationCenter.css";
@@ -314,33 +315,36 @@ export default function NotificationCenter({
   /* ─────────────────────────────────────── WebSocket (real-time) ── */
 
   const connectWebSocket = useCallback(() => {
-    // Close existing connection
+    // Tear down any previous STOMP session before opening a new one.
     if (wsRef.current) {
-      wsRef.current.close();
+      try {
+        wsRef.current.deactivate();
+      } catch {
+        // already closed
+      }
+      wsRef.current = null;
     }
 
-    // SECURITY: authenticate via the httpOnly access_token cookie attached to
-    // the same-origin WebSocket handshake. The JWT is NEVER appended to the URL
-    // as a query parameter — it would leak into proxy access logs, browser
+    // SECURITY: the STOMP CONNECT frame carries a short-lived JWT in its
+    // Authorization header (fetched from /api/v1/auth/ws-token). The token is
+    // never appended to the URL — it would leak into proxy access logs, browser
     // history and referrer headers.
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.host;
-    const wsUrl = `${protocol}//${host}/ws/notifications`;
-
     try {
-      const socket = new WebSocket(wsUrl);
+      const stomp = createStompClient({
+        // Same-origin: identity comes from the session cookie used to mint the
+        // ws-token, so no explicit wsBase is needed.
+        onError: () => {
+          // Real-time delivery is best-effort; the 30s poll still runs.
+        },
+      });
 
-      socket.onopen = () => {
-        // console.log("Notification WS connected");
-      };
-
-      socket.onmessage = (event) => {
-        try {
-          JSON.parse(event.data); // validate JSON; list refreshes on next poll
-          // The shared notification list is managed by useNotificationList;
-          // we can't directly update it here. Instead bump the unread count
-          // so the badge reflects the new message. The full list will refresh
-          // on the next 30s poll or when the user opens the panel.
+      stomp.onConnect = () => {
+        // Private per-user queue, authorized by the STOMP SUBSCRIBE interceptor.
+        stomp.subscribe("/user/queue/notifications", (frame) => {
+          if (!parseFrame(frame)) return;
+          // The shared notification list is managed by useNotificationList, so
+          // only the unread badge is bumped here; the list refreshes on the next
+          // poll or when the panel is opened.
           setUnreadCount((prev) => {
             const newCount = prev + 1;
             if (onUnreadCountChangeRef.current) {
@@ -348,25 +352,13 @@ export default function NotificationCenter({
             }
             return newCount;
           });
-        } catch {
-          // ignore parse errors
-        }
+        });
       };
 
-      socket.onclose = () => {
-        // Reconnect after 5s
-        setTimeout(() => {
-          connectWebSocket();
-        }, 5000);
-      };
-
-      socket.onerror = () => {
-        socket.close();
-      };
-
-      wsRef.current = socket;
+      stomp.activate();
+      wsRef.current = stomp;
     } catch {
-      // WebSocket not available - fall back to polling
+      // STOMP unavailable — notifications still arrive through polling.
     }
   }, []); // Intentionally empty — no dependencies to avoid reconnection cycles
 
@@ -389,7 +381,7 @@ export default function NotificationCenter({
     connectWebSocket();
     return () => {
       if (wsRef.current) {
-        wsRef.current.close();
+        wsRef.current.deactivate();
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -27,15 +27,14 @@ if (!window.matchMedia) {
 class MockWebSocket {
   constructor(url) {
     this.url = url;
-    this.readyState = 3; // CLOSED
+    // Stays CONNECTING and never emits onopen/onclose: the STOMP client then
+    // waits quietly instead of reconnecting in a loop. No real TCP socket is
+    // opened, so the libuv teardown crash described above cannot happen.
+    this.readyState = 0; // CONNECTING
     this.CONNECTING = 0;
     this.OPEN = 1;
     this.CLOSING = 2;
     this.CLOSED = 3;
-    setTimeout(() => {
-      // Trigger onclose immediately to prevent hanging connections
-      if (this.onclose) this.onclose({ code: 1000, reason: "Mock closed", wasClean: true });
-    }, 0);
   }
   close() {}
   send() {}
