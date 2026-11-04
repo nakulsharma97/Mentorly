@@ -319,6 +319,14 @@
                 <version>3.5.3</version>
                 <configuration>
                     <argLine>${argLine} -XX:+EnableDynamicAgentLoading --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang.reflect=ALL-UNNAMED --add-opens java.base/java.lang.invoke=ALL-UNNAMED</argLine>
+                    <!--
+                      MySQL-only tests (native MATCH ... AGAINST, EXPLAIN plans) carry
+                      @Tag("mysql") and are excluded from the default build so a machine
+                      without MySQL still gets a green `mvn verify`. Run them with
+                      `mvn test -Pmysql-tests` against the database named by
+                      TEST_MYSQL_URL (see scripts/perf/README.md).
+                    -->
+                    <excludedGroups>mysql</excludedGroups>
                 </configuration>
             </plugin>
             <plugin>
@@ -332,4 +340,27 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <!--
+          Enables the @Tag("mysql") tests. They need a real MySQL 8 because the
+          search queries use MATCH ... AGAINST, which H2 cannot execute.
+          Point TEST_MYSQL_URL / TEST_MYSQL_USER / TEST_MYSQL_PASSWORD at a
+          throwaway schema; never at production or a shared database.
+        -->
+        <profile>
+            <id>mysql-tests</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <groups>mysql</groups>
+                            <excludedGroups combine.self="override"></excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
