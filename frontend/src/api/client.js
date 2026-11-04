@@ -547,16 +547,27 @@ client.interceptors.response.use(
       });
     }
 
-    reportError(error, {
-      type: "api.request",
-      method,
-      url: String(config.url || ""),
-      status,
-      retryCount,
-    });
-    Sentry.captureException(error, {
-      extra: { url: config.url, method, status },
-    });
+    // Report a request failure at most once, and only when it is unexpected:
+    // status >= 500 or no response at all. 4xx responses are normal client
+    // errors, and an attempt that will be retried is not a failure yet —
+    // reporting here on every attempt turned one 500 into three events.
+    const reportUnexpectedFailure = (failure) => {
+      const failureStatus = Number(failure?.response?.status || 0);
+      const failureIsNetworkError = !failure?.response;
+      if (!failureIsNetworkError && failureStatus < 500) {
+        return;
+      }
+      reportError(failure, {
+        type: "api.request",
+        method,
+        url: String(config.url || ""),
+        status: failureStatus,
+        retryCount,
+      });
+      Sentry.captureException(failure, {
+        extra: { url: config.url, method, status: failureStatus },
+      });
+    };
 
     // A suspended account is a terminal state: no refresh, no retry. Clear the
     // session once and let the auth layer show the message.
@@ -615,6 +626,7 @@ client.interceptors.response.use(
         if (isAccountDisabledError(refreshError)) {
           triggerAccountDisabled();
         }
+        reportUnexpectedFailure(refreshError);
         return Promise.reject(refreshError);
       }
     }
@@ -626,14 +638,17 @@ client.interceptors.response.use(
     }
 
     if (method !== "GET") {
+      reportUnexpectedFailure(error);
       return Promise.reject(error);
     }
 
     if (!isNetworkError && !RETRYABLE_STATUSES.has(status)) {
+      reportUnexpectedFailure(error);
       return Promise.reject(error);
     }
 
     if (retryCount >= 2) {
+      reportUnexpectedFailure(error);
       return Promise.reject(error);
     }
 
