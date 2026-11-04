@@ -269,21 +269,13 @@ public interface UserRepository extends JpaRepository<User, Long> {
                           OR LOWER(u.headline) LIKE LOWER(CONCAT('%', :likeKeyword, '%'))
                     )
                     AND (
-                          :minPrice IS NULL
+                          (:minPrice IS NULL AND :maxPrice IS NULL)
                           OR EXISTS (
                                   SELECT 1 FROM sessions s
                                   WHERE s.mentor_id = u.id
-                                    AND s.price_amount >= :minPrice
                                     AND s.status IN ('PENDING', 'ACCEPTED')
-                          )
-                    )
-                    AND (
-                          :maxPrice IS NULL
-                          OR EXISTS (
-                                  SELECT 1 FROM sessions s
-                                  WHERE s.mentor_id = u.id
-                                    AND s.price_amount <= :maxPrice
-                                    AND s.status IN ('PENDING', 'ACCEPTED')
+                                    AND (:minPrice IS NULL OR s.price_amount >= :minPrice)
+                                    AND (:maxPrice IS NULL OR s.price_amount <= :maxPrice)
                           )
                     )
                     AND (
@@ -369,21 +361,13 @@ public interface UserRepository extends JpaRepository<User, Long> {
                           OR LOWER(u.headline) LIKE LOWER(CONCAT('%', :likeKeyword, '%'))
                     )
                     AND (
-                          :minPrice IS NULL
+                          (:minPrice IS NULL AND :maxPrice IS NULL)
                           OR EXISTS (
                                   SELECT 1 FROM sessions s
                                   WHERE s.mentor_id = u.id
-                                    AND s.price_amount >= :minPrice
                                     AND s.status IN ('PENDING', 'ACCEPTED')
-                          )
-                    )
-                    AND (
-                          :maxPrice IS NULL
-                          OR EXISTS (
-                                  SELECT 1 FROM sessions s
-                                  WHERE s.mentor_id = u.id
-                                    AND s.price_amount <= :maxPrice
-                                    AND s.status IN ('PENDING', 'ACCEPTED')
+                                    AND (:minPrice IS NULL OR s.price_amount >= :minPrice)
+                                    AND (:maxPrice IS NULL OR s.price_amount <= :maxPrice)
                           )
                     )
                     AND (

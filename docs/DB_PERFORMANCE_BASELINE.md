@@ -100,6 +100,20 @@ The old code ran four aggregates per mentor (`averageRatingByMentorId`,
 `countBySessionMentorIdAndBookingStatus`), i.e. `2 + 4N`. The batch version issues
 two page/count statements plus four `GROUP BY` statements and is constant.
 
+## Price-range filter (Item 2)
+
+`searchMentorsAdvanced` and `countMentorsAdvanced` used two independent `EXISTS`
+subqueries, one per bound, so each bound could be satisfied by a **different** session.
+Measured on the seed, asking for `[500, 600]`:
+
+| | |
+|---|---|
+| Mentors matched by the old predicate that own **no** session in `[500, 600]` | **13,980 of 20,000** |
+| Example | mentor `2301` — sessions `41.00` and `601.00` |
+
+The two bounds are now applied to the **same** session row (and skipped entirely when
+neither bound is given, so mentors without sessions still appear unfiltered).
+
 ## Not yet measured here
 
 Recorded so the gap is explicit rather than implied:
