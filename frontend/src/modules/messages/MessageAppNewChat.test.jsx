@@ -398,8 +398,6 @@ describe("New Chat — search states", () => {
     renderApp();
     await waitForLoaded();
     await openNewChatPanel(user);
-    clearGetCache(); // make the typed query hit the network, not the cache
-
     await user.type(screen.getByLabelText("Search mentors"), "sam");
 
     // Typing highlights the match (name is split by <mark>), so match on
@@ -420,8 +418,6 @@ describe("New Chat — search states", () => {
     renderApp();
     await waitForLoaded();
     await openNewChatPanel(user);
-    clearGetCache(); // make the typed query hit the network, not the cache
-
     await user.type(screen.getByLabelText("Search mentors"), "zzzz");
 
     await waitFor(() =>

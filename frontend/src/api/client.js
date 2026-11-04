@@ -194,6 +194,9 @@ export function clearAuthSessionState(options = {}) {
   }
   activeAuthToken = null;
   applyAuthHeader(null);
+  // Drop cached GET responses too: they were fetched with the previous user's
+  // credentials and must never be served to the next one.
+  clearGetCache();
   if (!preserveCookies) {
     clearBrowserAuthCookies();
   }
@@ -239,6 +242,9 @@ export function persistAuthSession(authResponse) {
   const cookieTokenBeforeClear = readStoredCookieAuthToken();
 
   clearAuthSessionState({ preserveCookies: true });
+  // clearAuthSessionState already drops the cache; repeat it here so a new
+  // session never inherits GET responses fetched before it existed.
+  clearGetCache();
 
   const normalizedAuthResponse = resolveAuthResponsePayload(authResponse);
 
@@ -377,6 +383,47 @@ export function clearGetCache() {
   _getInflight.clear();
 }
 
+/**
+ * Stable cache key for GET de-duplication: method + path + query params in a
+ * fixed (alphabetical) order.
+ *
+ * axios keeps query params in `config.params`, NOT in `config.url`, so keying on
+ * the url alone made every differently-parameterised GET to the same path share
+ * one cache entry (and one in-flight promise). Every place that stores, reads or
+ * clears a dedup entry must build its key with this function so they cannot
+ * disagree.
+ *
+ * Pass `{ dedupe: false }` on a request to bypass both the cache and the
+ * in-flight sharing (used by polling code that must never read a stale entry).
+ */
+export function getRequestKey(config = {}) {
+  const method = String(config.method || "get").toUpperCase();
+  const url = String(config.url || "");
+  const { params } = config;
+
+  if (!params || typeof params !== "object") {
+    return `${method} ${url}`;
+  }
+
+  const search = new URLSearchParams();
+  Object.keys(params)
+    .sort()
+    .forEach((key) => {
+      const value = params[key];
+      if (value === undefined || value === null) {
+        return;
+      }
+      if (Array.isArray(value)) {
+        value.forEach((item) => search.append(key, String(item)));
+        return;
+      }
+      search.append(key, String(value));
+    });
+
+  const query = search.toString();
+  return query ? `${method} ${url}?${query}` : `${method} ${url}`;
+}
+
 client.interceptors.request.use((config) => {
   config.headers = config.headers || {};
   config.metadata = {
@@ -391,8 +438,8 @@ client.interceptors.request.use((config) => {
   }
 
   // GET dedup: reuse cached result or piggyback on in-flight request
-  if (requestMethod === "GET" && !config.__dedupAdapterSet) {
-    const cacheKey = String(config.url || "");
+  if (requestMethod === "GET" && !config.__dedupAdapterSet && config.dedupe !== false) {
+    const cacheKey = getRequestKey(config);
     const cached = _getCache.get(cacheKey);
     if (cached && Date.now() < cached.expiry) {
       config.__dedupAdapterSet = true;
@@ -461,14 +508,16 @@ client.interceptors.response.use(
     }
     // Populate the GET dedup cache on success and resolve inflight piggybackers
     if (String(response?.config?.method || "get").toUpperCase() === "GET") {
-      const cacheKey = String(response?.config?.url || "");
-      _getCache.set(cacheKey, { data: response.data, expiry: Date.now() + GET_DEDUP_TTL_MS });
+      const cacheKey = getRequestKey(response.config);
+      if (response?.config?.dedupe !== false) {
+        _getCache.set(cacheKey, { data: response.data, expiry: Date.now() + GET_DEDUP_TTL_MS });
+      }
       _getInflight.delete(cacheKey);
     }
     // Resolve inflight piggybackers (set by the request interceptor)
     if (response?.config?.__resolveInflight) {
       response.config.__resolveInflight(response);
-      _getInflight.delete(String(response?.config?.url || ""));
+      _getInflight.delete(response.config.__inflightKey || getRequestKey(response.config));
     }
     return response;
   },
@@ -484,7 +533,7 @@ client.interceptors.response.use(
       if (config.__rejectInflight) {
         config.__rejectInflight(error);
       }
-      _getInflight.delete(String(config.url || ""));
+      _getInflight.delete(config.__inflightKey || getRequestKey(config));
     }
 
     const startedAt = config.metadata?.startedAt;

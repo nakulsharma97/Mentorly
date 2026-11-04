@@ -27,7 +27,9 @@ function fetchCount() {
   if (inflightPromise) return inflightPromise;
 
   inflightPromise = client
-    .get("/api/v1/notifications/unread-count")
+    // `refresh()` runs right after the user reads notifications; a 5s GET cache
+    // would hand back the pre-read count and leave the badge stale.
+    .get("/api/v1/notifications/unread-count", { dedupe: false })
     .then((res) => {
       const raw = res?.data?.data;
       const count = Number(raw) || 0;
