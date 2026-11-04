@@ -125,4 +125,10 @@ public class AuthDtos {
         public record ResendOtpRequest(
                         @Email @NotBlank String email) {
         }
+
+/**
+ * Immutable data carrier for a short-lived WebSocket access token.
+ */
+        public record WsTokenResponse(String token) {
+        }
 }

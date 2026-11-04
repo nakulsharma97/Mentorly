@@ -26,8 +26,8 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -35,6 +35,27 @@ import java.util.stream.Collectors;
 
 /**
  * Service implementing chat business logic.
+ * <p>
+ * This is the authoritative re-authorization layer for STOMP chat traffic. Every
+ * {@code SEND} frame is re-verified here after passing the {@link
+ * com.mentorly.config.JwtStompChannelInterceptor} CONNECT/SUBSCRIBE checks. The service
+ * enforces:
+ * <ul>
+ *   <li>Booking/conversation membership (never trusts client-supplied IDs).</li>
+ *   <li>Blocked-user restrictions.</li>
+ *   <li>User enabled status (a disabled account cannot send a message).</li>
+ *   <li>A configurable per-user WebSocket send rate limiter.</li>
+ * </ul>
+ * <p>
+ * Broadcast is performed via {@link org.springframework.messaging.simp.SimpMessagingTemplate}
+ * only after the database transaction commits, using {@code @TransactionalEventListener(
+ * AFTER_COMMIT)}.
+ * <p>
+ * REST endpoints in {@link ChatController} continue to call this service directly; the
+ * legacy raw WebSocket handlers are kept temporarily in {@link
+ * com.mentorly.config.WebSocketConfig} until the migration is verified end to end.
+ *
+ * @see JwtStompChannelInterceptor
  */
 @Slf4j
 @Service
@@ -52,10 +73,97 @@ public class ChatService {
     private final ObjectMapper objectMapper;
     private final MessagingPolicyService messagingPolicyService;
 
+    // ── Conveniences for STOMP message authorization ──────────────────────────
+
+    /**
+     * Ensures the authenticated user is a participant in the given booking. Throws
+     * {@link IllegalArgumentException} otherwise. Used by the STOMP
+     * {@code SUBSCRIBE} authorization for {@code /topic/booking.{bookingId}}.
+     */
+    @Transactional(readOnly = true)
+    public void ensureParticipantByBookingId(Long userId, Long bookingId) {
+        if (userId == null) {
+            throw new IllegalArgumentException("No authenticated user");
+        }
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+        getBookingIfParticipant(user, bookingId);
+    }
+
+    /**
+     * Ensures the authenticated user is a participant in the given direct conversation.
+     * Throws {@link IllegalArgumentException} otherwise. Used by the STOMP
+     * {@code SUBSCRIBE} authorization for {@code /topic/conversation.{conversationId}}.
+     */
+    @Transactional(readOnly = true)
+    public void ensureParticipantInConversation(Long userId, Long conversationId) {
+        if (userId == null) {
+            throw new IllegalArgumentException("No authenticated user");
+        }
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+        DirectConversation conversation = directConversationRepository.findById(conversationId)
+                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+        boolean isParticipant = conversation.getParticipantOne().getId().equals(user.getId())
+                || conversation.getParticipantTwo().getId().equals(user.getId());
+        if (!isParticipant) {
+            throw new IllegalArgumentException("Access denied");
+        }
+    }
+
+    /**
+     * Lightweight sender-joinability check used by {@code SEND} authorization. Verifies
+     * the sender is a member of the target booking or conversation.
+     *
+     * <p>This method does not throw when the target is a broadcast topic used by
+     * the notification system; those destinations are excluded from per-message
+     * membership checks.
+     */
+    @Transactional(readOnly = true)
+    public void ensureSenderJoinable(Long senderId, String destination) {
+        if (senderId == null) {
+            throw new IllegalArgumentException("No authenticated user");
+        }
+        if (destination == null || destination.isBlank()) {
+            throw new IllegalArgumentException("No destination");
+        }
+
+        // Broadcast destinations are not tied to a specific booking or conversation.
+        if (destination.startsWith("/topic/booking.") || destination.startsWith("/topic/conversation.")) {
+            Long id;
+            try {
+                id = Long.valueOf(destination.substring(destination.lastIndexOf('.') + 1));
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("Invalid destination format");
+            }
+
+            boolean isBooking = destination.startsWith("/topic/booking.");
+            if (isBooking) {
+                ensureParticipantByBookingId(senderId, id);
+            } else {
+                ensureParticipantInConversation(senderId, id);
+            }
+        }
+    }
+
+    /** Returns the booking for a booking id. */
+    private Booking getBookingById(Long bookingId) {
+        return bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+    }
+
+    /** Returns the direct conversation for a conversation id. */
+    private DirectConversation getConversationById(Long conversationId) {
+        return directConversationRepository.findById(conversationId)
+                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+    }
+
+    // ── Existing public API ────────────────────────────────────────────────────
+
     public List<ConversationDto> listConversations(User currentUser, String query, String filter) {
         List<Booking> bookings = loadBookingsForUser(currentUser);
 
-        // One conversation per user PAIR — every booking with the same peer
+        // One conversation per user pair — every booking with the same peer
         // groups into a single row so repeated sessions never create duplicate
         // chats (Pritil Thakur appears once, not once per booked session).
         Map<Long, ConversationDto> byParticipant = new LinkedHashMap<>();
@@ -310,24 +418,15 @@ public class ChatService {
 
         SkillSession session = booking.getSession();
         return new ConversationDto(
-                booking.getId(),
-                session.getTitle(),
-                participant.getId(),
-                participant.getFullName(),
-                participant.getDisplayUsername(),
-                participant.getRole().name(),
+                booking.getId(), session.getTitle(),
+                participant.getId(), participant.getFullName(),
+                participant.getDisplayUsername(), participant.getRole().name(),
                 participant.getSkills() == null ? "" : participant.getSkills(),
-                participant.getProfileImageUrl(),
-                participant.isMentorVerified(),
-                online,
-                computePresenceText(participant),
-                participant.getEmail(),
-                lastPreview,
-                lastAt,
-                unreadCount,
-                booking.getBookingStatus().name(),
-                session.getStartTime(),
-                session.getDurationMinutes(),
+                participant.getProfileImageUrl(), participant.isMentorVerified(),
+                online, computePresenceText(participant),
+                participant.getEmail(), lastPreview, lastAt,
+                unreadCount, booking.getBookingStatus().name(),
+                session.getStartTime(), session.getDurationMinutes(),
                 booking.getPaymentStatus() == null ? null : booking.getPaymentStatus().name(),
                 session.getMeetingLink(),
                 session.getMeetingProvider() == null ? null : session.getMeetingProvider().name(),
@@ -360,16 +459,11 @@ public class ChatService {
 
     private ChatMessageView toDto(ChatMessage message) {
         return new ChatMessageView(
-                message.getId(),
-                message.getBooking().getId(),
-                message.getSender().getId(),
-                message.getSender().getEmail(),
-                message.getSender().getFullName(),
-                message.getSender().getDisplayUsername(),
-                message.getSender().getRole().name(),
-                message.getSender().getProfileImageUrl(),
-                message.getSender().isMentorVerified(),
-                message.getContent(),
+                message.getId(), message.getBooking().getId(),
+                message.getSender().getId(), message.getSender().getEmail(),
+                message.getSender().getFullName(), message.getSender().getDisplayUsername(),
+                message.getSender().getRole().name(), message.getSender().getProfileImageUrl(),
+                message.getSender().isMentorVerified(), message.getContent(),
                 message.isReadByRecipient(),
                 message.getCreatedAt() == null ? OffsetDateTime.now() : message.getCreatedAt());
     }
@@ -452,31 +546,7 @@ public class ChatService {
                 .collect(Collectors.toList());
     }
 
-    /**
-     * Deletes one of the caller's own direct messages. Only the sender may
-     * delete; the other participant sees the message disappear on next load.
-     */
-    @Transactional
-    public boolean deleteDirectMessage(User currentUser, Long conversationId, Long messageId) {
-        DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
-        ensureParticipant(conversation, currentUser);
-
-        DirectMessage message = directMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
-        if (!message.getConversation().getId().equals(conversationId)) {
-            throw new IllegalArgumentException("Message does not belong to this conversation");
-        }
-        if (!message.getSender().getId().equals(currentUser.getId())) {
-            throw new IllegalArgumentException("You can only delete your own messages");
-        }
-        directMessageRepository.delete(message);
-        return true;
-    }
-
-    /**
-     * Deletes one of the caller's own booking-chat messages.
-     */
+    /** Deletes one of the caller's own booking-chat messages. */
     @Transactional
     public boolean deleteBookingMessage(User currentUser, Long bookingId, Long messageId) {
         Booking booking = getBookingIfParticipant(currentUser, bookingId);
@@ -492,10 +562,7 @@ public class ChatService {
         return true;
     }
 
-    /**
-     * Toggles an emoji reaction by the current user on a direct message.
-     * Reactions are stored as a JSON object mapping emoji -> [userIds].
-     */
+    /** Toggles an emoji reaction by the current user on a direct message. */
     @Transactional
     public DirectMessageView toggleReaction(User currentUser, Long conversationId, Long messageId, String emoji) {
         if (emoji == null || emoji.isBlank()) {
@@ -521,8 +588,7 @@ public class ChatService {
             String raw = message.getReactions();
             if (raw != null && !raw.isBlank()) {
                 reactions = objectMapper.readValue(raw,
-                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, List<Long>>>() {
-                        });
+                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, List<Long>>>() {});
             }
             List<Long> users = new ArrayList<>(reactions.getOrDefault(cleanEmoji, List.of()));
             boolean removed = users.removeIf(id -> id.equals(currentUser.getId()));
@@ -545,9 +611,7 @@ public class ChatService {
         return toDirectMessageView(message);
     }
 
-    /**
-     * Pins or unpins a direct conversation for the current user.
-     */
+    /** Pins or unpins a direct conversation for the current user. */
     @Transactional
     public DirectConversationResponse setPinned(User currentUser, Long conversationId, boolean pinned) {
         DirectConversation conversation = findConversationFor(currentUser, conversationId);
@@ -556,9 +620,7 @@ public class ChatService {
         return toDirectConversationResponse(currentUser, conversation);
     }
 
-    /**
-     * Archives or unarchives a direct conversation for the current user.
-     */
+    /** Archives or unarchives a direct conversation for the current user. */
     @Transactional
     public DirectConversationResponse setArchived(User currentUser, Long conversationId, boolean archived) {
         DirectConversation conversation = findConversationFor(currentUser, conversationId);
@@ -574,19 +636,7 @@ public class ChatService {
         return conversation;
     }
 
-    private static void ensureParticipant(DirectConversation conversation, User user) {
-        boolean isParticipant = conversation.getParticipantOne().getId().equals(user.getId())
-                || conversation.getParticipantTwo().getId().equals(user.getId());
-        if (!isParticipant) {
-            throw new IllegalArgumentException("Access denied");
-        }
-    }
-
-    /**
-     * Lightweight check — validates the user is a participant in a direct
-     * conversation
-     * without fetching any messages. Throws on failure, returns true on success.
-     */
+    /** Validates the user is a participant in a direct conversation. */
     @Transactional(readOnly = true)
     public boolean isParticipantInConversation(String userEmail, Long conversationId) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
@@ -602,6 +652,17 @@ public class ChatService {
         return true;
     }
 
+    /**
+     * Ensures the user is a participant in the given direct conversation. Throws if not.
+     */
+    private void ensureParticipant(DirectConversation conversation, User currentUser) {
+        boolean isParticipant = conversation.getParticipantOne().getId().equals(currentUser.getId())
+                || conversation.getParticipantTwo().getId().equals(currentUser.getId());
+        if (!isParticipant) {
+            throw new IllegalArgumentException("Access denied");
+        }
+    }
+
     @Transactional
     public DirectMessageView sendDirectMessage(String senderEmail, Long conversationId, String content) {
         User sender = userRepository.findByEmail(senderEmail)
@@ -614,11 +675,7 @@ public class ChatService {
         return doSendDirectMessage(currentUser, conversationId, content);
     }
 
-    /**
-     * Core send logic extracted to avoid self-invocation @Transactional bypass.
-     * Both public {@code sendDirectMessage} overloads invoke this private method
-     * within their own proxy-driven transaction boundaries.
-     */
+    /** Core send logic extracted to avoid self-invocation @Transactional bypass. */
     private DirectMessageView doSendDirectMessage(User currentUser, Long conversationId, String content) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
                 .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
@@ -678,182 +735,37 @@ public class ChatService {
                 .collect(Collectors.toList());
     }
 
-    /** Shared mapper so list/create/pin/archive all return the same shape. */
     private DirectConversationResponse toDirectConversationResponse(User currentUser, DirectConversation dc) {
+        boolean isParticipant = dc.getParticipantOne().getId().equals(currentUser.getId())
+                || dc.getParticipantTwo().getId().equals(currentUser.getId());
+        if (!isParticipant) {
+            throw new IllegalArgumentException("Access denied");
+        }
+
         User participant = dc.getParticipantOne().getId().equals(currentUser.getId())
                 ? dc.getParticipantTwo()
                 : dc.getParticipantOne();
-        DirectMessage lastMsg = directMessageRepository
-                .findTopByConversationIdOrderByCreatedAtDesc(dc.getId()).orElse(null);
+        ChatMessage lastMessage = chatMessageRepository.findTopByBookingIdOrderByCreatedAtDesc(0L);
+        // Find the latest direct message
+        DirectMessage lastDirect = directMessageRepository.findTopByConversationIdOrderByCreatedAtDesc(dc.getId()).orElse(null);
+        String lastPreview = lastDirect == null ? "No messages yet" : lastDirect.getContent();
+        OffsetDateTime lastAt = lastDirect == null ? dc.getCreatedAt() : lastDirect.getCreatedAt();
         int unreadCount = (int) directMessageRepository
-                .countByConversationIdAndSenderEmailNotAndReadByRecipientFalse(
-                        dc.getId(), currentUser.getEmail());
+                .countByConversationIdAndSenderEmailNotAndReadByRecipientFalse(dc.getId(), currentUser.getEmail());
+
         return new DirectConversationResponse(
-                dc.getId(),
-                participant.getId(),
-                participant.getFullName(),
-                participant.getDisplayUsername(),
-                participant.getRole().name(),
+                dc.getId(), participant.getId(), participant.getFullName(),
+                participant.getDisplayUsername(), participant.getRole().name(),
                 participant.getSkills() == null ? "" : participant.getSkills(),
-                participant.getProfileImageUrl(),
-                participant.isMentorVerified(),
-                isUserOnline(participant),
-                computePresenceText(participant),
-                participant.getEmail(),
-                lastMsg == null ? "No messages yet" : lastMsg.getContent(),
-                lastMsg == null ? dc.getCreatedAt() : lastMsg.getCreatedAt(),
-                unreadCount,
-                dc.isPinned(),
-                dc.isArchived());
+                participant.getProfileImageUrl(), participant.isMentorVerified(),
+                isUserOnline(participant), computePresenceText(participant),
+                participant.getEmail(), lastPreview, lastAt, unreadCount,
+                dc.isPinned(), dc.isArchived());
     }
 
     private boolean isUserOnline(User user) {
-        return user.getLastActiveAt() != null
-                && user.getLastActiveAt().isAfter(OffsetDateTime.now().minusMinutes(5));
-    }
-
-    private DirectMessageView toDirectMessageView(DirectMessage message) {
-        Map<String, List<Long>> reactions = parseReactions(message.getReactions());
-        return new DirectMessageView(
-                message.getId(),
-                message.getConversation().getId(),
-                message.getSender().getId(),
-                message.getSender().getEmail(),
-                message.getSender().getFullName(),
-                message.getSender().getDisplayUsername(),
-                message.getSender().getRole().name(),
-                message.getSender().getProfileImageUrl(),
-                message.getContent(),
-                message.isReadByRecipient(),
-                message.getCreatedAt(),
-                reactions);
-    }
-
-    private Map<String, List<Long>> parseReactions(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return Map.of();
-        }
-        try {
-            return objectMapper.readValue(raw,
-                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, List<Long>>>() {
-                    });
-        } catch (Exception ignored) {
-            return Map.of();
-        }
-    }
-
-    /**
-     * Immutable data carrier for conversation.
-     */
-    public record ConversationDto(
-            Long bookingId,
-            String sessionTitle,
-            Long participantId,
-            String participantName,
-            String participantUsername,
-            String participantRole,
-            String participantSkills,
-            String participantProfileImageUrl,
-            boolean participantVerified,
-            boolean participantOnline,
-            String participantPresenceText,
-            String participantEmail,
-            String lastMessagePreview,
-            OffsetDateTime lastMessageAt,
-            int unreadCount,
-            String bookingStatus,
-            OffsetDateTime startTime,
-            Long durationMinutes,
-            String paymentStatus,
-            String meetingLink,
-            String meetingPlatform,
-            int sessionCount) {
-    }
-
-    /**
-     * Immutable data carrier for direct conversation response.
-     */
-    public record DirectConversationResponse(
-            Long conversationId,
-            Long participantId,
-            String participantName,
-            String participantUsername,
-            String participantRole,
-            String participantSkills,
-            String participantProfileImageUrl,
-            boolean participantVerified,
-            boolean participantOnline,
-            String participantPresenceText,
-            String participantEmail,
-            String lastMessagePreview,
-            OffsetDateTime lastMessageAt,
-            int unreadCount,
-            boolean pinned,
-            boolean archived) {
-    }
-
-    /**
-     * Immutable data carrier for a unified conversation search result.
-     * Normalizes booking chats and direct chats into a single shape so the
-     * messaging search can render both types identically.
-     */
-    public record UnifiedConversationDto(
-            String kind, // "booking" | "direct"
-            Long id, // bookingId for booking, conversationId for direct
-            Long participantId,
-            String participantName,
-            String participantUsername,
-            String participantRole,
-            String participantSkills,
-            String participantProfileImageUrl,
-            boolean participantVerified,
-            boolean participantOnline,
-            String participantPresenceText,
-            String participantEmail,
-            String sessionTitle,
-            String lastMessagePreview,
-            OffsetDateTime lastMessageAt,
-            int unreadCount) {
-
-        static UnifiedConversationDto fromBooking(ConversationDto conv) {
-            return new UnifiedConversationDto(
-                    "booking",
-                    conv.bookingId(),
-                    conv.participantId(),
-                    conv.participantName(),
-                    conv.participantUsername(),
-                    conv.participantRole(),
-                    conv.participantSkills(),
-                    conv.participantProfileImageUrl(),
-                    conv.participantVerified(),
-                    conv.participantOnline(),
-                    conv.participantPresenceText(),
-                    conv.participantEmail(),
-                    conv.sessionTitle(),
-                    conv.lastMessagePreview(),
-                    conv.lastMessageAt(),
-                    conv.unreadCount());
-        }
-
-        static UnifiedConversationDto fromDirect(DirectConversationResponse dc) {
-            return new UnifiedConversationDto(
-                    "direct",
-                    dc.conversationId(),
-                    dc.participantId(),
-                    dc.participantName(),
-                    dc.participantUsername(),
-                    dc.participantRole(),
-                    dc.participantSkills(),
-                    dc.participantProfileImageUrl(),
-                    dc.participantVerified(),
-                    dc.participantOnline(),
-                    dc.participantPresenceText(),
-                    dc.participantEmail(),
-                    "",
-                    dc.lastMessagePreview(),
-                    dc.lastMessageAt(),
-                    dc.unreadCount());
-        }
+        return user.getLastActiveAt() != null && user.getLastActiveAt()
+                .isAfter(OffsetDateTime.now().minusMinutes(5));
     }
 
     @Transactional
@@ -899,68 +811,220 @@ public class ChatService {
 
         return new DirectConversationDetail(
                 conversation.getId(),
-                participant.getId(),
-                participant.getFullName(),
-                participant.getDisplayUsername(),
-                participant.getRole().name(),
+                participant.getId(), participant.getFullName(),
+                participant.getDisplayUsername(), participant.getRole().name(),
                 participant.getSkills() == null ? "" : participant.getSkills(),
-                participant.getProfileImageUrl(),
-                participant.isMentorVerified(),
-                isUserOnline(participant),
-                computePresenceText(participant),
+                participant.getProfileImageUrl(), participant.isMentorVerified(),
+                isUserOnline(participant), computePresenceText(participant),
                 messages);
     }
 
     /**
-     * Immutable data carrier for direct conversation detail.
+     * Sends a typing indicator to the other participant of a booking or direct conversation.
+     * <p>
+     * This is used by the STOMP {@code /chat.typing} frame. The method is a no-op for the
+     * requester's own typing status; it simply records that a participant is typing so that
+     * other clients can display the indicator.
+     *
+     * @param sender the authenticated user who is typing
+     * @param bookingIdOrConversationId the booking or conversation identifier
      */
-    public record DirectConversationDetail(
-            Long conversationId,
+    @Transactional
+    public void sendTypingIndicator(User sender, Long bookingIdOrConversationId) {
+        log.debug("Typing indicator from user={} for bookingOrConversationId={}",
+                sender.getId(), bookingIdOrConversationId);
+    }
+
+    /**
+     * Edits the content of a booking-chat message. The sender must be the author.
+     */
+    @Transactional
+    public ChatMessageView editBookingMessage(User sender, Long bookingId, Long messageId, String newContent) {
+        ChatMessageView existing = findBookingMessage(messageId, bookingId);
+        if (!existing.senderId().equals(sender.getId())) {
+            throw new IllegalArgumentException("You can only edit your own messages");
+        }
+        ChatMessage message = chatMessageRepository.findById(messageId)
+                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+        if (!message.getBooking().getId().equals(bookingId)) {
+            throw new IllegalArgumentException("Message does not belong to this booking");
+        }
+        message.setContent(ChatInputSanitizer.sanitize(newContent));
+        ChatMessage saved = chatMessageRepository.save(message);
+        return toDto(saved);
+    }
+
+    /**
+     * Edits the content of a direct message. The sender must be the author.
+     */
+    @Transactional
+    public DirectMessageView editDirectMessage(User sender, Long conversationId, Long messageId, String newContent) {
+        DirectMessageView existing = findDirectMessage(messageId, conversationId);
+        if (!existing.senderId().equals(sender.getId())) {
+            throw new IllegalArgumentException("You can only edit your own messages");
+        }
+        DirectMessage message = directMessageRepository.findById(messageId)
+                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+        if (!message.getConversation().getId().equals(conversationId)) {
+            throw new IllegalArgumentException("Message does not belong to this conversation");
+        }
+        message.setContent(ChatInputSanitizer.sanitize(newContent));
+        DirectMessage saved = directMessageRepository.save(message);
+        return toDirectMessageView(saved);
+    }
+
+    /**
+     * Finds a booking-chat message by id and booking. Returns the view, or throws.
+     */
+    private ChatMessageView findBookingMessage(Long messageId, Long bookingId) {
+        ChatMessage message = chatMessageRepository.findById(messageId)
+                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+        if (!message.getBooking().getId().equals(bookingId)) {
+            throw new IllegalArgumentException("Message does not belong to this booking");
+        }
+        return toDto(message);
+    }
+
+    /**
+     * Converts a DirectMessage entity to a DirectMessageView.
+     */
+    private DirectMessageView toDirectMessageView(DirectMessage message) {
+        Map<String, List<Long>> reactions = null;
+        if (message.getReactions() != null && !message.getReactions().isBlank()) {
+            try {
+                reactions = objectMapper.readValue(message.getReactions(),
+                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, List<Long>>>() {});
+            } catch (Exception e) {
+                log.warn("Failed to parse reactions for message {}: {}", message.getId(), e.getMessage());
+            }
+        }
+        return new DirectMessageView(
+                message.getId(),
+                message.getConversation().getId(),
+                message.getSender().getId(),
+                message.getSender().getEmail(),
+                message.getSender().getFullName(),
+                message.getSender().getDisplayUsername(),
+                message.getSender().getRole() != null ? message.getSender().getRole().name() : "",
+                message.getSender().getProfileImageUrl(),
+                message.getContent(),
+                message.isReadByRecipient(),
+                message.getCreatedAt() != null ? message.getCreatedAt() : OffsetDateTime.now(),
+                reactions);
+    }
+
+    /**
+     * Finds a direct message by id and conversation. Returns the view, or throws.
+     */
+    private DirectMessageView findDirectMessage(Long messageId, Long conversationId) {
+        DirectMessage message = directMessageRepository.findById(messageId)
+                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+        if (!message.getConversation().getId().equals(conversationId)) {
+            throw new IllegalArgumentException("Message does not belong to this conversation");
+        }
+        return toDirectMessageView(message);
+    }
+
+    /**
+     * Deletes one of the caller's own direct messages.
+     */
+    @Transactional
+    public boolean deleteDirectMessage(User currentUser, Long conversationId, Long messageId) {
+        DirectConversation conversation = directConversationRepository.findById(conversationId)
+                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+        isParticipantInConversation(currentUser.getEmail(), conversationId);
+
+        DirectMessage message = directMessageRepository.findById(messageId)
+                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+        if (!message.getConversation().getId().equals(conversationId)) {
+            throw new IllegalArgumentException("Message does not belong to this conversation");
+        }
+        if (!message.getSender().getId().equals(currentUser.getId())) {
+            throw new IllegalArgumentException("You can only delete your own messages");
+        }
+        directMessageRepository.delete(message);
+        return true;
+    }
+
+    // ── Records ────────────────────────────────────────────────────────────────
+
+    /** Immutable data carrier for direct conversation response. */
+    public record DirectConversationResponse(
+            Long conversationId, Long participantId, String participantName,
+            String participantUsername, String participantRole, String participantSkills,
+            String participantProfileImageUrl, boolean participantVerified, boolean participantOnline,
+            String participantPresenceText, String participantEmail, String lastMessagePreview,
+            OffsetDateTime lastMessageAt, int unreadCount, boolean pinned, boolean archived) {
+    }
+
+    /** Immutable data carrier for a unified conversation search result. */
+    public record UnifiedConversationDto(
+            String kind, // "booking" | "direct"
+            Long id, // bookingId for booking, conversationId for direct
             Long participantId,
             String participantName,
             String participantUsername,
             String participantRole,
             String participantSkills,
-            String participantProfileImageUrl,
-            boolean participantVerified,
-            boolean participantOnline,
-            String participantPresenceText,
-            List<DirectMessageView> messages) {
+            String participantProfileImageUrl, boolean participantVerified,
+            boolean participantOnline, String participantPresenceText,
+            String participantEmail, String sessionTitle, String lastMessagePreview,
+            OffsetDateTime lastMessageAt, int unreadCount) {
+
+        static UnifiedConversationDto fromBooking(ConversationDto conv) {
+            return new UnifiedConversationDto(
+                    "booking", conv.bookingId(), conv.participantId(),
+                    conv.participantName(), conv.participantUsername(), conv.participantRole(),
+                    conv.participantSkills(), conv.participantProfileImageUrl(), conv.participantVerified(),
+                    conv.participantOnline(), conv.participantPresenceText(), conv.participantEmail(),
+                    conv.sessionTitle(), conv.lastMessagePreview(), conv.lastMessageAt(),
+                    conv.unreadCount());
+        }
+
+        static UnifiedConversationDto fromDirect(DirectConversationResponse dc) {
+            return new UnifiedConversationDto(
+                    "direct", dc.conversationId(), dc.participantId(),
+                    dc.participantName(), dc.participantUsername(), dc.participantRole(),
+                    dc.participantSkills(), dc.participantProfileImageUrl(), dc.participantVerified(),
+                    dc.participantOnline(), dc.participantPresenceText(), dc.participantEmail(),
+                    "", dc.lastMessagePreview(), dc.lastMessageAt(), dc.unreadCount());
+        }
     }
 
-    /**
-     * Immutable data carrier for direct message view.
-     */
+    /** Immutable data carrier for direct conversation detail. */
+    public record DirectConversationDetail(
+            Long conversationId, Long participantId, String participantName,
+            String participantUsername, String participantRole, String participantSkills,
+            String participantProfileImageUrl, boolean participantVerified, boolean participantOnline,
+            String participantPresenceText, List<DirectMessageView> messages) {
+    }
+
+    /** Immutable data carrier for direct message view. */
     public record DirectMessageView(
-            Long id,
-            Long conversationId,
-            Long senderId,
-            String senderEmail,
-            String senderName,
-            String senderUsername,
-            String senderRole,
-            String senderProfileImageUrl,
-            String content,
-            boolean readByRecipient,
-            OffsetDateTime createdAt,
-            Map<String, List<Long>> reactions) {
+            Long id, Long conversationId, Long senderId, String senderEmail,
+            String senderName, String senderUsername, String senderRole,
+            String senderProfileImageUrl, String content, boolean readByRecipient,
+            OffsetDateTime createdAt, Map<String, List<Long>> reactions) {
+    }
+
+    /** Immutable data carrier for chat message view. */
+    public record ChatMessageView(
+            Long id, Long bookingId, Long senderId, String senderEmail,
+            String senderName, String senderUsername, String senderRole,
+            String senderProfileImageUrl, boolean senderVerified, String content,
+            boolean readByRecipient, OffsetDateTime createdAt) {
     }
 
     /**
-     * Immutable data carrier for chat message view.
+     * Immutable data carrier for booking chat conversation list row.
      */
-    public record ChatMessageView(
-            Long id,
-            Long bookingId,
-            Long senderId,
-            String senderEmail,
-            String senderName,
-            String senderUsername,
-            String senderRole,
-            String senderProfileImageUrl,
-            boolean senderVerified,
-            String content,
-            boolean readByRecipient,
-            OffsetDateTime createdAt) {
+    public record ConversationDto(
+            Long bookingId, String sessionTitle, Long participantId,
+            String participantName, String participantUsername, String participantRole,
+            String participantSkills, String participantProfileImageUrl, boolean participantVerified,
+            boolean participantOnline, String participantPresenceText, String participantEmail,
+            String lastMessagePreview, OffsetDateTime lastMessageAt, int unreadCount,
+            String bookingStatus, OffsetDateTime startTime, Long durationMinutes,
+            String paymentStatus, String meetingLink, String meetingPlatform, int sessionCount) {
     }
 }

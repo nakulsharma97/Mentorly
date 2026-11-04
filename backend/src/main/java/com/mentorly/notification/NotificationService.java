@@ -4,6 +4,9 @@ import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
@@ -11,6 +14,7 @@ import java.util.Collection;
 /**
  * Service implementing notification business logic.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class NotificationService {
@@ -20,6 +24,17 @@ public class NotificationService {
     private final NotificationPreferenceRepository preferenceRepository;
     private final EmailNotificationService emailNotificationService;
     private final NotificationWebSocketHandler webSocketHandler;
+
+    /**
+     * STOMP transport for real-time delivery. The legacy raw WebSocket handler above is
+     * still fed until the old clients are retired, so both transports stay in sync.
+     * <p>
+     * Resolved lazily: {@link SimpMessagingTemplate} depends on the message-broker
+     * configuration, which itself depends on the STOMP interceptor and therefore on the
+     * chat service, which depends on this service. Injecting the template directly would
+     * close that cycle and fail context startup.
+     */
+    private final ObjectProvider<SimpMessagingTemplate> messagingTemplateProvider;
 
     /**
      * Sends a single notification through the full pipeline (DB persist +
@@ -50,8 +65,24 @@ public class NotificationService {
         notification.setExpiresAt(expiresAt);
         notificationRepository.save(notification);
 
-        // Push real-time notification via WebSocket
+        // Push real-time notification via the legacy raw WebSocket handler
         webSocketHandler.broadcastToUser(userId, notification);
+
+        // Push the same payload over STOMP to the user's private queue. The user
+        // destination name is the account email, which must match the
+        // Principal#getName() installed on the STOMP CONNECT frame.
+        try {
+            SimpMessagingTemplate messagingTemplate = messagingTemplateProvider.getIfAvailable();
+            if (messagingTemplate != null) {
+                messagingTemplate.convertAndSendToUser(
+                        user.getEmail(),
+                        "/queue/notifications",
+                        NotificationWebSocketHandler.NotificationPayload.from(notification));
+            }
+        } catch (RuntimeException ex) {
+            // A failed real-time push must never fail the notification itself.
+            log.warn("Failed to push STOMP notification for userId={}: {}", userId, ex.getMessage());
+        }
 
         NotificationPreference preference = getOrCreatePreference(user);
         if (shouldSendEmail(preference, user.getRole(), type)) {

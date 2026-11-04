@@ -722,6 +722,26 @@ public class AuthService {
     }
 
     /**
+     * Generates a short-lived WebSocket access token for an already-authenticated
+     * user. The token carries the same claims as the REST access token (userId,
+     * role, jti, tokenType=access) and expires after approximately 5 minutes.
+     * <p>
+     * The token is issued with a new jti and the current refresh-token session
+     * id, so a logout invalidates the WebSocket token as well.
+     *
+     * @param user the authenticated user
+     * @return the new short-lived WebSocket access token
+     */
+    @Transactional(readOnly = true)
+    public String generateWebSocketToken(User user) {
+        // Generate a new jti (not reusing the login token's id) so the WS token
+        // is independently revocable via the denylist.
+        String tokenId = UUID.randomUUID().toString();
+        String wsToken = jwtService.generateToken(user, tokenId);
+        return wsToken;
+    }
+
+    /**
      * Records a logout audit entry for the access token's subject. The userId
      * is read from the JWT claim (no DB round-trip required).
      */

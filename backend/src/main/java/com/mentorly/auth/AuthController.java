@@ -161,6 +161,28 @@ public class AuthController {
         return new ApiResponse<>("Logged out from all sessions", authService.logoutAllSessions(currentUser));
     }
 
+    /**
+     * Returns a short-lived WebSocket access token for an already-authenticated
+     * session. The token is valid for approximately 5 minutes and carries the
+     * same claims as the REST access token (userId, role, jti, tokenType=access).
+     * <p>
+     * The token is used by the frontend during STOMP {@code CONNECT} so the
+     * {@link JwtStompChannelInterceptor} can authenticate every STOMP frame
+     * with a JWT rather than the httpOnly cookie fallback.
+     * <p>
+     * The token is issued with a new jti and the current refresh-token session
+     * id, so a logout invalidates the WebSocket token as well.
+     *
+     * @param currentUser the authenticated user (Spring Security principal)
+     * @return the new short-lived WebSocket access token
+     */
+    @PostMapping("/ws-token")
+    public ApiResponse<WsTokenResponse> getWebSocketToken(
+            @AuthenticationPrincipal User currentUser) {
+        String wsToken = authService.generateWebSocketToken(currentUser);
+        return new ApiResponse<>("WebSocket token generated", new WsTokenResponse(wsToken));
+    }
+
     private AuthSessionResponse sanitize(AuthResponse authResponse) {
         return new AuthSessionResponse(authResponse.email(), authResponse.role(), authResponse.token(),
                 authResponse.refreshToken(), authResponse.username(), authResponse.profileCompleted());

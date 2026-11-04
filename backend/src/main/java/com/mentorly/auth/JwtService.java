@@ -183,6 +183,45 @@ public class JwtService {
         return null;
     }
 
+    /**
+     * Extracts the token expiry date from the JWT claims. The expiry is used
+     * by the STOMP channel interceptor to reject SEND frames after the token
+     * has expired, even if the token is not yet revoked via the denylist.
+     *
+     * @param token the JWT access token
+     * @return the expiry date as a {@link java.time.Instant}, or null if the
+     *         claim is missing
+     */
+    public java.time.Instant extractTokenExpiry(String token) {
+        Object exp = extractAllClaims(token).get("exp");
+        if (exp == null) {
+            return null;
+        }
+        if (exp instanceof Number n) {
+            return java.time.Instant.ofEpochSecond((long) n);
+        }
+        if (exp instanceof java.util.Date d) {
+            return d.toInstant();
+        }
+        return null;
+    }
+
+    /**
+     * Extracts the token jti (JWT ID) from the JWT claims. The jti is used by
+     * the STOMP channel interceptor to store the revocation state in the
+     * session, so a revoked token (via the denylist) is rejected on SEND too.
+     *
+     * @param token the JWT access token
+     * @return the jti string, or null if the claim is missing
+     */
+    public String extractTokenJti(String token) {
+        Object jti = extractAllClaims(token).getId();
+        if (jti == null || String.valueOf(jti).isBlank()) {
+            return null;
+        }
+        return String.valueOf(jti);
+    }
+
     public String extractJwtId(String token) {
         String jwtId = extractAllClaims(token).getId();
         if (jwtId == null || jwtId.isBlank()) {
