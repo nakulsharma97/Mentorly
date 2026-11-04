@@ -85,11 +85,25 @@ so treat them as relative. Three runs each, `keyword = 'java'` on 20,000 mentors
    repeats the same unfilterable predicate over the same 10,576 rows. Any list request pays
    it twice.
 
+## Mentor search statement count (Item 1)
+
+Counted with Hibernate statistics around the real controller bean
+(`MentorSearchQueryCountMySqlTest`, `@Tag("mysql")`), no keyword, first page.
+
+| Page size | Before | After |
+|---|---|---|
+| 20 mentors | **82 statements** | **6** |
+| 50 mentors | **202 statements** | **6** |
+
+The old code ran four aggregates per mentor (`averageRatingByMentorId`,
+`countByMentorId`, `findMinPriceByMentorId`,
+`countBySessionMentorIdAndBookingStatus`), i.e. `2 + 4N`. The batch version issues
+two page/count statements plus four `GROUP BY` statements and is constant.
+
 ## Not yet measured here
 
 Recorded so the gap is explicit rather than implied:
 
-- **HTTP-level SQL statement counts** (`size=20` vs `size=50` for mentor search, `size=200`
-  for `GET /api/v1/bookings`, learner dashboard) — these need Hibernate statistics around
-  the controller call and are covered by the Item 1 / Item 5 tests.
+- **HTTP-level SQL statement counts for `GET /api/v1/bookings?size=200` and the learner
+  dashboard** (mentor search is covered above) — these belong to Item 5.
 - **HikariCP saturation** (`p95`, `pending`, `acquire time` at concurrency 5/15/25) — Item 7.

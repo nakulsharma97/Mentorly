@@ -25,7 +25,9 @@ import org.springframework.web.bind.annotation.RestController;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -212,9 +214,7 @@ public class MentorSearchController {
                                 .filter(User::isApprovedMentor)
                                 .toList();
 
-                List<MentorSearchResult> results = mentors.stream()
-                                .map(this::scoreMentor)
-                                .toList();
+                List<MentorSearchResult> results = scoreMentors(mentors);
 
                 return new ApiResponse<>("Mentor search results fetched",
                                 new PageImpl<>(results, pageable, mentorPage.getTotalElements()));
@@ -235,24 +235,53 @@ public class MentorSearchController {
                                 .replace("_", "\\_");
         }
 
-        private MentorSearchResult scoreMentor(User mentor) {
-                Double averageRating = getAverageRating(mentor.getId());
-                Long totalReviews = mentorReviewRepository.countByMentorId(mentor.getId());
-                BigDecimal minSessionPrice = sessionRepository.findMinPriceByMentorId(mentor.getId());
-                Long totalCompletedSessions = bookingRepository.countBySessionMentorIdAndBookingStatus(
-                                mentor.getId(),
-                                BookingStatus.COMPLETED);
+        /**
+         * Scores a whole page of mentors with four grouped queries instead of four
+         * queries per mentor, so the SQL statement count no longer grows with the page
+         * size (a page of 50 used to issue ~200 statements). Result values are
+         * identical to the previous per-mentor version, including the defaults for
+         * mentors with no reviews (0.0 / 0) and no sessions (null price).
+         */
+        private List<MentorSearchResult> scoreMentors(List<User> mentors) {
+                if (mentors.isEmpty()) {
+                        return List.of();
+                }
 
-                return new MentorSearchResult(
-                                mentor.getId(),
-                                mentor.getFullName(),
-                                mentor.getSkills(),
-                                mentor.getProfileImageUrl(),
-                                mentor.isMentorVerified(),
-                                averageRating,
-                                totalReviews,
-                                minSessionPrice,
-                                totalCompletedSessions);
+                List<Long> mentorIds = mentors.stream().map(User::getId).toList();
+
+                Map<Long, Double> averageRatings = new HashMap<>();
+                for (Object[] row : mentorReviewRepository.averageRatingByMentorIdsIn(mentorIds)) {
+                        averageRatings.put((Long) row[0], ((Number) row[1]).doubleValue());
+                }
+
+                Map<Long, Long> reviewCounts = new HashMap<>();
+                for (Object[] row : mentorReviewRepository.countByMentorIdsIn(mentorIds)) {
+                        reviewCounts.put((Long) row[0], ((Number) row[1]).longValue());
+                }
+
+                Map<Long, BigDecimal> minPrices = new HashMap<>();
+                for (Object[] row : sessionRepository.findMinPriceByMentorIdsIn(mentorIds)) {
+                        minPrices.put((Long) row[0], (BigDecimal) row[1]);
+                }
+
+                Map<Long, Long> completedSessions = new HashMap<>();
+                for (Object[] row : bookingRepository.countByMentorIdsInAndBookingStatus(
+                                mentorIds, BookingStatus.COMPLETED)) {
+                        completedSessions.put((Long) row[0], ((Number) row[1]).longValue());
+                }
+
+                return mentors.stream()
+                                .map(mentor -> new MentorSearchResult(
+                                                mentor.getId(),
+                                                mentor.getFullName(),
+                                                mentor.getSkills(),
+                                                mentor.getProfileImageUrl(),
+                                                mentor.isMentorVerified(),
+                                                averageRatings.getOrDefault(mentor.getId(), 0.0),
+                                                reviewCounts.getOrDefault(mentor.getId(), 0L),
+                                                minPrices.get(mentor.getId()),
+                                                completedSessions.getOrDefault(mentor.getId(), 0L)))
+                                .toList();
         }
 
         private double getAverageRating(Long mentorId) {

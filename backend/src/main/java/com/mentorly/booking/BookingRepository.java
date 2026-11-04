@@ -29,6 +29,19 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
         long countBySessionMentorIdAndBookingStatus(Long mentorId, BookingStatus status);
 
+        /**
+         * Completed-booking totals for a set of mentors in one grouped query — the
+         * batch form of {@link #countBySessionMentorIdAndBookingStatus}. Mentor
+         * search uses it so a page of results no longer issues one count per row.
+         * Mentors without completed bookings simply have no row.
+         */
+        @Query("SELECT s.mentor.id, COUNT(b) FROM Booking b JOIN b.session s "
+                + "WHERE s.mentor.id IN :mentorIds AND b.bookingStatus = :status "
+                + "GROUP BY s.mentor.id")
+        List<Object[]> countByMentorIdsInAndBookingStatus(
+                @Param("mentorIds") Collection<Long> mentorIds,
+                @Param("status") BookingStatus status);
+
         List<Booking> findByLearnerIdAndSessionMentorIdAndBookingStatusOrderByCreatedAtDesc(
                         Long learnerId,
                         Long mentorId,
