@@ -25,8 +25,8 @@ mvn org.owasp:dependency-check-maven:check
 mvn test jacoco:report
 # Open target/site/jacoco/index.html to verify coverage >= 15%
 
-# Build production image (if containerized)
-docker build -f Dockerfile -t skill-swap-backend:latest .
+# Build the production image (context = backend/)
+docker build -f backend/Dockerfile -t mentorly-api:local ./backend
 ```
 
 ### 3. Frontend Verification
@@ -136,6 +136,46 @@ See [MIGRATION_ROLLBACK_PLAYBOOK.md](MIGRATION_ROLLBACK_PLAYBOOK.md) for detaile
 - [ ] GDPR compliance checked (if applicable)
 - [ ] Data retention policy implemented
 - [ ] PCI-DSS compliance verified (if handling payments)
+
+## Docker build definitions — which file builds what
+
+Four Docker build definitions exist. This table is the authoritative map; keep it in
+sync when a target changes.
+
+| Dockerfile | Used by | Build context | Runtime shape |
+|---|---|---|---|
+| `backend/Dockerfile` | `render.yaml` → service `mentorly-api`; `backend-ci.yml` (pushes the image to GHCR on `main`/release); `docker-compose.yml` service `backend`; `docker-build.yml` (build-only check) | `backend/` | Spring Boot JAR on `eclipse-temurin:21-jre`, port 8080 |
+| `frontend/Dockerfile.render` | `render.yaml` → service `mentorly-web`; `docker-build.yml` (build-only check) | `frontend/` | nginx serving the Vite bundle on `$PORT`, plain HTTP (Render terminates TLS), proxies `/api`, `/oauth2`, `/login/oauth2`, `/ws` to `${BACKEND_URL}` |
+| `frontend/Dockerfile` | `docker-compose.yml` service `frontend`, and therefore the SSH deploy path in `deploy.yml` → `scripts/deploy.sh` → `docker compose up`, which builds it on the server | `frontend/` | nginx with **TLS on 443** plus an HTTP→HTTPS redirect, proxies to `http://backend:8080` on the compose network |
+| `./Dockerfile` + `start.sh` (repo root) | **Nothing automated.** `render.yaml` sets `dockerfilePath` and `dockerContext` on both services, compose builds from `backend/` and `frontend/`, and `deploy.yml` pulls the prebuilt backend image. Only referenced by `docs/DEPLOY_RENDER_AIVEN.md` as a manual fallback for Render's default `./Dockerfile` | repo root | one container running nginx on `$PORT` **and** Spring Boot on `127.0.0.1:8081` |
+
+Ownership: the repository has no `CODEOWNERS` file (see [OWNERSHIP.md](OWNERSHIP.md)), so
+ownership follows the target: `backend/Dockerfile` belongs to whoever owns the Spring Boot
+API, the two frontend Dockerfiles to whoever owns the React app and the nginx config, and the
+root image to the release process.
+
+Validation today:
+
+- `backend/Dockerfile` and `frontend/Dockerfile.render` are built by
+  [`.github/workflows/docker-build.yml`](../.github/workflows/docker-build.yml) on every change
+  to a Dockerfile, `package*.json`, `pom.xml`, `.dockerignore` or nginx file.
+- `frontend/Dockerfile` and the root `Dockerfile` are **not** built by CI, so they can drift
+  silently. Neither can be verified locally in this workspace (Docker is unavailable).
+
+### Proposal (nothing deleted yet)
+
+1. **Delete `./Dockerfile` and `start.sh`.** No workflow, blueprint, compose file or script
+   references them; the documented Render path is the two-service blueprint, and the root file
+   is a fourth copy of the Vite build that just cost us the `NODE_ENV=production` bug. If the
+   single-container fallback is still wanted, keep it but add it to `docker-build.yml`.
+2. **Keep `backend/Dockerfile` and `frontend/Dockerfile.render`** — both are referenced by
+   `render.yaml` and covered by CI.
+3. **Keep `frontend/Dockerfile` only if the compose/VPS + certbot path stays.** It is not a
+   duplicate of `.render`: it terminates TLS on 443, redirects HTTP→HTTPS and proxies to
+   `backend:8080` instead of a public backend URL. If that path is retired, delete it and point
+   compose at `Dockerfile.render`, which removes the last unbuild-checked Dockerfile.
+
+**Decision needed:** confirm items 1 and 3 before any file is removed.
 
 ## Deployment Steps
 
