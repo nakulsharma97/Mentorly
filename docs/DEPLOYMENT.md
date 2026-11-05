@@ -18,12 +18,12 @@ This guide covers the final steps to prepare your Skill Swapping Platform for pr
 # Compile and run all tests
 mvn clean verify
 
-# Run dependency security check
+# Run the dependency security check (also scheduled weekly in security-scan.yml)
 mvn org.owasp:dependency-check-maven:check
 
-# Check code coverage
+# Check code coverage (the verify phase enforces >= 40% line coverage)
 mvn test jacoco:report
-# Open target/site/jacoco/index.html to verify coverage >= 15%
+# Open target/site/jacoco/index.html to verify coverage >= 40%
 
 # Build the production image (context = backend/)
 docker build -f backend/Dockerfile -t mentorly-api:local ./backend
@@ -189,9 +189,23 @@ docker compose up --build
 
 This starts:
 
-- MySQL on `3306`
-- Backend on `8080`
-- Frontend on `5174`
+- MySQL on `127.0.0.1:3306` (not exposed on the public interface)
+- Backend on `127.0.0.1:8080` (not exposed on the public interface)
+- Frontend on `127.0.0.1:5174` (and `127.0.0.1:443` for HTTPS)
+
+All host port mappings bind to `127.0.0.1` only, so a VPS does not expose MySQL
+or the backend by default. To expose them on a specific interface, override with a
+`docker-compose.override.yml` or set the `FRONTEND_HTTPS_PORT` / compose project
+.networks config.
+
+Required environment variables (no defaults that would hide a misconfiguration):
+
+- `MYSQL_ROOT_PASSWORD` — required for MySQL
+- `MYSQL_PASSWORD` — required for both MySQL and the backend
+- `JWT_SECRET` — required for the backend
+
+Optional variables with defaults: `MYSQL_DATABASE` (mentorly), `MYSQL_USER`
+(mentorly), `CORS_ALLOWED_ORIGINS`, `APP_ADMIN_*`, payment gateway keys, etc.
 
 Stop it with:
 

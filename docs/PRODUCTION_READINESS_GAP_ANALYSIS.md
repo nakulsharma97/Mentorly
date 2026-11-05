@@ -73,10 +73,13 @@
 
 ### CI/CD (Partial)
 
-- ✅ GitHub Actions workflows (backend-ci.yml, frontend-ci.yml, deploy.yml)
+- ✅ GitHub Actions workflows (backend-ci.yml, frontend-ci.yml, deploy.yml, docker-build.yml, security-scan.yml)
 - ✅ Code linting and tests
-- ✅ Coverage gates
-- ✅ Dependency security checks
+- ✅ Coverage gates (JaCoCo backend ≥40%, Vitest frontend ratchet thresholds)
+- ✅ Dependency security checks (weekly OWASP + npm audit, report-only)
+- ✅ Image vulnerability scanning (Trivy, report-only)
+- ✅ SBOM and provenance on Docker builds
+- ✅ Migration immutability check on PRs
 
 ---
 
@@ -84,15 +87,15 @@
 
 ### 1. CI/CD Pipeline
 
-**What's There**: ci.yml runs tests, linting, coverage  
-**What's Missing**:
+**What's There**: backend-ci.yml runs tests, linting, coverage, Checkstyle/PMD (report-only), Trivy image scan (report-only), and pushes the backend image to GHCR. frontend-ci.yml runs lint, tests, build, and optional Playwright e2e. docker-build.yml validates Docker builds on PRs. security-scan.yml runs weekly dependency checks. deploy.yml handles deployment after CI passes.
 
-- Docker image builds
-- Container registry pushes
-- Automated deployments to staging/prod
-- Database migration CI steps
+**What's Still Missing**:
 
-**Action**: Add Docker build/push steps to ci.yml
+- Frontend image build/push to GHCR (only backend is pushed)
+- Automated deployments require configured secrets (Render hook or SSH)
+- Playwright e2e in CI needs PLAYWRIGHT_BACKEND_URL secret
+
+**Status**: Mostly complete. Remaining gaps documented above.
 
 ### 2. Monitoring & Alerting
 

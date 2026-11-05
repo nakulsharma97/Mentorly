@@ -8,6 +8,43 @@ This runbook defines how to safely roll back schema changes introduced through F
 2. Confirm release tag and migration version deployed.
 3. Confirm incident commander and DBA owner for the rollback window.
 
+## Backward-Compatible Migrations Rule
+
+Every migration must be **forward-only and backward-compatible with the previous
+release's code**. This ensures that rolling back the application image does not
+break when the newer migration has already run on the database.
+
+### Rules
+
+1. **Add first, remove later.** To drop a column or table: first deploy a
+   migration that makes the column/table unused by the current code (stop
+   writing to it, stop reading it), then in a *later* release deploy a cleanup
+   migration that drops it. Never drop something the previous release still
+   reads.
+
+2. **Never edit an applied migration.** Flyway migrations are immutable. If a
+   migration needs to change, add a new migration that applies the correction
+   forward. CI enforces this — see `.github/workflows/backend-ci.yml`
+   `check-migration-immutability`.
+
+3. **Additive changes are safe.** Adding a table, column, or index is safe as
+   long as the previous code does not break when it encounters the new object
+   (typically true: ignoring unknown columns is standard JPA/ Hibernate
+   behaviour with `ddl-auto: validate`).
+
+4. **Destructive changes need a rollback plan.** Dropping, renaming, or changing
+   the type of a column/table that the previous release uses requires either:
+   - a two-release transition (add new → migrate data → switch code → drop old),
+     or
+   - a database restore from backup.
+
+### PR Checklist Line
+
+- [ ] Migration is backward-compatible with the previous release's code
+       (rolling back the app image while keeping the new migration is safe).
+       For destructive changes, confirm the two-release transition plan or
+       backup-and-restore procedure is documented.
+
 ## Rollback Strategy By Change Type
 
 1. Additive table/index changes:

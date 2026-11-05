@@ -93,6 +93,48 @@ Run from `frontend/`, all with Node v24.16.0 / npm 11.13.0 and the committed
 No coverage threshold is configured yet (`vite.config.js` `test` block has no
 `coverage.thresholds`), so these numbers are informational only.
 
+## Static analysis — Checkstyle and PMD (report-only)
+
+`backend/checkstyle.xml` and `backend/pmd-ruleset.xml` existed but nothing ran them. They are now
+bound to the `verify` phase with `failOnViolation=false`:
+
+- `maven-checkstyle-plugin` **3.6.0**, pinned to Checkstyle **10.26.1** (the plugin's default 9.x
+  cannot parse Java 21 source), config `checkstyle.xml`.
+- `maven-pmd-plugin` **3.28.0** (PMD 7.17.0), ruleset `pmd-ruleset.xml`.
+
+Measured with `mvn -B -ntp checkstyle:check pmd:check` and confirmed via `mvn -B verify -DskipTests -Dmaven.test.skip=true` (BUILD SUCCESS — violations are recorded, not enforced):
+
+| Tool | Source files | Files with violations | Violations |
+|---|---|---|---|
+| Checkstyle | 327 | 32 | **80** — all reported at severity `warning` |
+| PMD | 327 | 93 | **455** — priority 1: 3, priority 2: 6, priority 3: 387, priority 4: 59 |
+
+Most frequent Checkstyle rules: `LineLength` 30, `UnusedImports` 26, `WhitespaceAround` 10,
+`NeedBraces` 10, `ConstantName` 2, `AvoidStarImport` 1.
+
+Most frequent PMD rules: `FieldDeclarationsShouldBeAtStartOfClass` 105,
+`AvoidLiteralsInIfCondition` 69, `UseLocaleWithCaseConversions` 35, `UnnecessaryImport` 27,
+`UnnecessaryFullyQualifiedName` 27, `UseObjectForClearerAPI` 21.
+
+**Important detail:** `checkstyle.xml` sets a global `<property name="severity" value="warning"/>`,
+so *every* violation is a warning. A gate that fails only on `error` severity would fail on
+nothing at all — it would look enforced while enforcing nothing.
+
+No application code was changed to satisfy these tools.
+
+### Proposed threshold — decision needed before anything fails a build
+
+| Option | What it means | Effect today |
+|---|---|---|
+| **A. Ratchet (recommended)** | `maxAllowedViolations=80` for Checkstyle, `failurePriority=2` for PMD | Build fails as soon as a violation is added, or when a priority 1/2 PMD rule is hit (9 today). No mass fix needed. |
+| B. Baseline suppressions | Generate `checkstyle-suppressions.xml` + `pmd-baseline.xml` from today's findings and fail on anything new | Same teeth as A, but two extra generated files to maintain. |
+| C. Keep report-only | No gate | Nothing ever fails; the rulesets stay documentation. |
+
+Also worth deciding: the 105 `FieldDeclarationsShouldBeAtStartOfClass` and 30 `LineLength` findings
+are mechanical and could be auto-fixed once, dropping the baseline substantially.
+
+**Status:** The pom.xml already wires both plugins to the `verify` phase (report-only). `mvn -B verify` runs them. Decision needed from maintainer before setting `failOnViolation=true` or equivalent thresholds.
+
 ## Not verified
 
 | Thing | Why |
@@ -105,3 +147,105 @@ No coverage threshold is configured yet (`vite.config.js` `test` block has no
 | `mvn -B verify` with CI's MySQL 8.4 + Redis service containers | no Redis available locally, and pointing the suite at the local MySQL 8.0 server would create/seed a schema in the user's own instance |
 | `@Tag("mysql")` tests | excluded by the default surefire configuration (`excludedGroups=mysql`) |
 | Playwright e2e | needs a running backend + frontend; not part of this baseline |
+
+---
+
+## Items 0–3 completed (committed)
+
+| Item | What was done | Commit |
+|---|---|---|
+| 0. Baseline | Captured `mvn -B verify`, frontend `npm ci && lint && test && build`, JaCoCo 56.6 % lines, Vitest 62.46 % lines, Checkstyle 80 / PMD 455 report-only counts, environment inventory | `5972818` |
+| 1. Frontend Dockerfiles | Fixed `frontend/Dockerfile` and `frontend/Dockerfile.render`: removed `NODE_ENV=production` from the build stage, switched to `npm ci`, aligned all Dockerfiles + CI to Node 22 | `d89203f` |
+| 2. Docker build definitions | Added the authoritative "which file builds what" table to `docs/DEPLOYMENT.md`; proposed deletions (nothing deleted yet — decision needed) | `08a1ee0` |
+| 3. Backend Dockerfile hardening | Added non-root user (uid 10001) with ownership of `/app/uploads/*`, Maven dependency cache layer (`dependency:go-offline`), `HEALTHCHECK` on `/actuator/health` via curl, kept `JAVA_TOOL_OPTIONS` overridable | `039b825` |
+
+## Items 4–7 completed (committed)
+
+| Item | What was done | Commit |
+|---|---|---|
+| 4. Quality gates | Checkstyle + PMD already wired in pom.xml at verify phase (report-only). security-scan.yml already exists with weekly dependency-check + npm audit. Verified `mvn verify` runs both tools. | this turn |
+| 5. Frontend CI gates | Added coverage thresholds to `vite.config.js`: statements ≥59%, branches ≥47%, functions ≥52%, lines ≥62% (ratchet below baseline). Verified with `npm run test:coverage` — passes. | this turn |
+| 6. Image supply-chain | Added `aquasecurity/trivy-action@0.29.0` scan to backend-ci.yml after image push (HIGH/CRITICAL, report-only, exit-code:0). Enabled `provenance: true` and `sbom: true` on docker/build-push-action. Added weekly Trivy scan to security-scan.yml. Documented how to flip to gate. | this turn |
+| 7. docker-compose hardening | Bound all host ports to 127.0.0.1 only (MySQL 3306, backend 8080, frontend 5174/443). Made MYSQL_ROOT_PASSWORD, MYSQL_PASSWORD, JWT_SECRET required with `:?` syntax. Added backend healthcheck on /actuator/health. Documented MySQL 8.4 auth plugin note. | this turn |
+
+## Item 8: Deploy pipeline analysis (read, report, small fixes only)
+
+### render.yaml — autoDeploy
+
+`render.yaml` has **no `autoDeploy` setting** on either service. Render's default
+behaviour (unverified — not tested against Render's current docs) is to deploy on
+every push to the tracked branch. If that is accurate, then:
+
+- Pushes would deploy even when backend-ci/frontend-ci fails.
+- The `RENDER_DEPLOY_HOOK_URL` trigger in deploy.yml would be redundant for
+  the "deploy after CI passes" guarantee — the hook just re-triggers a deploy
+  that Render may already be doing.
+
+**Proposal (decision needed):** Set `autoDeploy: false` on both services in
+render.yaml so Render only deploys when the deploy hook is hit after CI passes.
+This makes deploy.yml the single gate. **Risk:** if `RENDER_DEPLOY_HOOK_URL` is
+not configured, deployments stop entirely. **Ask before changing.**
+
+### deploy.yml — analysis
+
+**Required secrets and variables:**
+
+| Secret / variable | Used by | Purpose |
+|---|---|---|
+| `RENDER_DEPLOY_HOOK_URL` | Deploy via Render | POST URL that triggers a Render deploy |
+| `RENDER_SERVICE_URL` | Smoke tests | Public URL for smoke-test base URL (optional) |
+| `DEPLOY_HOST` / `STAGING_HOST` | Deploy via SSH | Server hostname |
+| `DEPLOY_USER` / `STAGING_USER` | Deploy via SSH | SSH username |
+| `DEPLOY_PATH` / `STAGING_PATH` | Deploy via SSH | Path to compose project on server |
+| `DEPLOY_SSH_KEY` / `STAGING_SSH_KEY` | Deploy via SSH | SSH private key |
+| `DEPLOY_SSH_PORT` / `STAGING_SSH_PORT` | Deploy via SSH | SSH port (default 22) |
+| `DEPLOY_PROTOCOL` / `STAGING_PROTOCOL` | Smoke tests | http or https (default https) |
+| `SLACK_WEBHOOK_URL` | Notifications | Optional Slack alert |
+| `MAIL_SERVER`, `MAIL_TO`, `MAIL_USERNAME`, `MAIL_PASSWORD` | Notifications | Optional email alert |
+
+**Image tag resolution:**
+
+- `workflow_run` event (CI trigger): uses `github.event.workflow_run.head_sha`
+  → short SHA (7 chars). **Deploys by digest-adjacent identifier, not `latest`.**
+- `workflow_dispatch` with `image_tag` input: uses the provided tag (for
+  rollback to a specific tag).
+- `workflow_dispatch` without input: defaults to `latest`.
+
+**Rollback:** The `image_tag` input allows manual rollback to any tag. There is
+no automated rollback on smoke-test failure — the job fails with an error and
+sends a notification, but does not revert to the previous image. Operator must
+re-run the workflow with the previous tag.
+
+**Concurrency:** `concurrency: deploy-${{ inputs.environment || 'production' }}`
+— cancels in-progress deployments to the same environment. This prevents
+overlapping deploys but also cancels a valid in-flight deploy if a newer trigger
+arrives.
+
+**Smoke tests:**
+
+1. `/actuator/health` — expects HTTP 200 after up to 70s (10s initial sleep +
+   12 retries × 5s).
+2. `/api/v1/auth/signup` — expects 401/400/200 (any response means the server
+   is up; 401/400 are treated as success because they indicate the auth
+   challenge is working).
+
+**What smoke tests do NOT check:**
+- Database connectivity (Flyway migration status)
+- Any authenticated API call
+- Frontend serving the SPA
+- WebSocket connectivity
+
+**Proposal for one extra check:** Add a smoke test that queries
+`/actuator/health` and checks the `db` component is `UP`. This verifies the
+database is connected and migrations have run, not just that the JVM started.
+Example:
+
+```bash
+curl -s "${BASE_URL}/actuator/health" | grep -q '"db":{"status":"UP"}'
+```
+
+This is a small, low-risk addition that catches "JVM up, DB down" failures.
+
+**Small fixes applied:** None required — deploy.yml is well-structured. The only
+potential issue is the `autoDeploy` question for Render, which is an open
+decision.

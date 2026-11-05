@@ -166,6 +166,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
 
       - name: Log image digest
         id: done
@@ -174,6 +176,90 @@ jobs:
           echo "   Digest: ${{ steps.push.outputs.digest }}"
           echo "   Tags:"
           echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n' | sed 's/^/     - /'
+
+      # ── Image vulnerability scan (report-only) ──────────────────────────────
+      # Scans the pushed image for HIGH and CRITICAL vulnerabilities.
+      # Report-only for now: does not fail the build. Flip `exit-code: 1` when
+      # the team is ready to triage findings (see docs/DEVOPS_BASELINE.md).
+      # Requires no secret; uses the public Trivy vulnerability DB.
+      - name: Scan image for vulnerabilities
+        if: github.event_name == 'push' || github.event_name == 'release'
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          severity: HIGH,CRITICAL
+          exit-code: 0
+          format: table
+          output: trivy-report.txt
+
+      - name: Upload Trivy scan report
+        if: always() && (github.event_name == 'push' || github.event_name == 'release')
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-scan-report
+          path: trivy-report.txt
+          retention-days: 7
+
+  # ─────────────── Migration safety check ────────────────────────────────
+  # Flyway migrations are immutable once applied. This job fails a PR if any
+  # existing migration file is modified, deleted, or renamed. Adding new files
+  # (including V8.1-style fractional versions) is allowed.
+  # Runs only on pull requests that touch the migration directory.
+  check-migration-immutability:
+    name: Check migration immutability
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.changed_files, 'backend/src/main/resources/db/migration')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for modified/deleted/renamed migrations
+        run: |
+          BASE_REF="${{ github.event.pull_request.base.ref }}"
+          echo "Checking migrations changed vs ${BASE_REF}..."
+
+          # Get the list of changed files (A = added, M = modified,
+          # D = deleted, R = renamed, C = copied)
+          CHANGED=$(git diff --name-status "origin/${BASE_REF}...HEAD" \
+            -- "backend/src/main/resources/db/migration/" | grep -E '^[AMRDC]' || true)
+
+          if [ -z "$CHANGED" ]; then
+            echo "No migration changes detected."
+            exit 0
+          fi
+
+          echo ""
+          echo "=== Changed files in db/migration/ ==="
+          echo "$CHANGED"
+          echo ""
+
+          # Separate added files (allowed) from everything else (forbidden)
+          ADDED=$(echo "$CHANGED" | grep '^A' || true)
+          MODIFIED=$(echo "$CHANGED" | grep '^[MR]' || true)
+          DELETED=$(echo "$CHANGED" | grep '^D' || true)
+
+          if [ -n "$ADDED" ] && [ -z "$MODIFIED" ] && [ -z "$DELETED" ]; then
+            echo "✅ Only new migration files added — allowed."
+            echo ""
+            echo "New files:"
+            echo "$ADDED" | sed 's/^A\t//'
+            exit 0
+          fi
+
+          echo "❌ Existing migrations must not be modified, deleted, or renamed."
+          echo "   Flyway migrations are immutable once applied to any environment."
+          echo ""
+          echo "If you need to change an existing migration:"
+          echo "  1. Add a NEW migration that applies the change forward."
+          echo "  2. Do NOT edit/delete/rename the existing file."
+          echo "  3. See docs/MIGRATION_ROLLBACK_PLAYBOOK.md for backward-compatible rules."
+          echo ""
+          echo "=== Forbidden changes ==="
+          [ -n "$MODIFIED" ] && echo "Modified:" && echo "$MODIFIED" | sed 's/^[MR]\t//'
+          [ -n "$DELETED" ] && echo "Deleted:" && echo "$DELETED" | sed 's/^D\t//'
+          exit 1
 
   # ─────────────── Notifications ─────────────────
   notify:

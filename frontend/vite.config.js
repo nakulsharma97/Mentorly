@@ -83,6 +83,21 @@ export default defineConfig({
     // machine-speed dependency without relaxing a single assertion.
     testTimeout: 20000,
     hookTimeout: 20000,
+    coverage: {
+      // Ratchet thresholds set slightly below the measured baseline (2026-11-05):
+      // statements 59.38%, branches 47.57%, functions 52.39%, lines 62.46%.
+      // These will fail the build if coverage drops below these values, but will
+      // not require an immediate increase. See docs/DEVOPS_BASELINE.md.
+      reporter: ["text", "json", "html"],
+      thresholds: {
+        statements: 59,
+        branches: 47,
+        functions: 52,
+        lines: 62,
+        // Fail the build if any threshold is not met.
+        perFile: false,
+      },
+    },
   },
   build: {
     cssMinify: true,

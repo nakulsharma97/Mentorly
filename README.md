@@ -121,7 +121,7 @@ This repository contains:
 | Email | Spring Mail (JavaMail) |
 | API docs | springdoc-openapi (Swagger UI, dev profile) |
 | Monitoring | Spring Actuator, Sentry |
-| Quality gates | JaCoCo coverage (≥40% line), OWASP dependency-check (fail ≥ CVSS 7) |
+| Quality gates | JaCoCo line coverage ≥ 40 % (enforced at `verify`); Checkstyle + PMD run at `verify` but are report-only; OWASP dependency-check runs weekly in `security-scan.yml` (report-only) |
 
 ### Infrastructure
 - Docker Compose: MySQL 8.4, backend, nginx-served frontend, certbot (SSL profile)
@@ -187,7 +187,7 @@ Mentorly/
 │   │   ├── application*.yml          #   profile-based config (dev/prod/staging…)
 │   │   └── db/migration/             #   Flyway migrations (V1…V82)
 │   ├── src/test/                     #   Mockito + integration tests
-│   ├── pom.xml                       #   Maven build, JaCoCo, OWASP, checkstyle, PMD
+│   ├── pom.xml                       #   Maven build; JaCoCo gate, Checkstyle/PMD report-only
 │   ├── Dockerfile
 │   ├── checkstyle.xml / pmd-ruleset.xml
 │   └── start-backend.ps1             #   dev startup helper
@@ -579,7 +579,7 @@ npm run test:e2e     # Playwright end-to-end tests
 
 ```powershell
 mvn clean test-compile
-mvn clean verify     # tests + JaCoCo + OWASP dependency check
+mvn clean verify     # tests + JaCoCo gate + Checkstyle/PMD (report-only)
 mvn spring-boot:run  # run with dev profile
 ./start-backend.ps1  # helper script
 ```
@@ -605,7 +605,22 @@ docker compose up --build  # containerized stack
 | Backend integration | Spring Boot Test + H2 | Booking lifecycle, payment, chat, auth/token rotation, security config |
 | Accessibility | `@axe-core/playwright` | `frontend/e2e/accessibility-audit.spec.js` |
 
-Quality gates on `mvn verify`: **JaCoCo line coverage ≥ 40%** (enforced by `jacoco:check`; latest measured: 47.6% overall), OWASP dependency check fails the build on CVSS ≥ 7. Lint gate: ESLint with a max of 10 warnings. Frontend: Vitest coverage report via `npm run test:coverage` (latest measured: 52.9% lines).
+Quality gates on `mvn verify`: **JaCoCo line coverage ≥ 40 %** (enforced by `jacoco:check`; latest measured: 56.6 % overall).
+
+Everything else is **report-only today**:
+
+- Checkstyle (`backend/checkstyle.xml`) and PMD (`backend/pmd-ruleset.xml`) are bound to `verify`
+  with `failOnViolation=false`. Current counts: **80 Checkstyle** violations (all `warning`) and
+  **455 PMD** violations (3 at priority 1). Making either fail the build is an open decision —
+  see [docs/DEVOPS_BASELINE.md](docs/DEVOPS_BASELINE.md).
+- OWASP dependency-check is **not** part of `mvn verify` (it needs the NVD database and minutes of
+  runtime). It runs weekly in `security-scan.yml`, which also runs `npm audit --omit=dev` for the
+  frontend. Both are report-only and both only produce artifacts.
+- Frontend lint gate: ESLint with a max of 10 warnings. Vitest coverage is enforced with
+  ratchet thresholds (statements ≥59%, branches ≥47%, functions ≥52%, lines ≥62%) in
+  `vite.config.js` — set slightly below the 2026-11-05 baseline (62.46 % lines) so the build
+  fails on regression but does not require an immediate increase. Run `npm run test:coverage`
+  to verify locally.
 
 ---
 
@@ -615,8 +630,11 @@ Quality gates on `mvn verify`: **JaCoCo line coverage ≥ 40%** (enforced by `ja
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `backend-ci.yml` | PR / push | Backend build + tests + quality gates |
-| `frontend-ci.yml` | PR / push | Frontend build + lint + unit tests (+ e2e) |
+| `backend-ci.yml` | PR / push / release | Backend `mvn -B verify` (tests + JaCoCo gate + report-only Checkstyle/PMD) + Trivy image scan (report-only) on `main`/release; migration immutability check on PRs that touch `db/migration/` |
+| `frontend-ci.yml` | PR / push | Web: lint + unit tests + build (+ e2e only when `PLAYWRIGHT_BACKEND_URL` is set) |
+| `docker-build.yml` | PR / push touching a Dockerfile, `package*.json`, `pom.xml` or nginx file | `docker build` (no push) for `backend/Dockerfile` and `frontend/Dockerfile.render`, so a broken build definition fails the pull request |
+| `security-scan.yml` | Weekly (Mon 03:00 UTC) + manual | OWASP dependency-check (needs the `NVD_API_KEY` secret) and `npm audit --omit=dev` — both report-only, reports uploaded as artifacts; also runs a weekly Trivy scan of the backend image (report-only) |
+| (backend-ci.yml) | On every push to main / release | After pushing the backend image to GHCR, runs `aquasecurity/trivy-action` scan of the image for HIGH/CRITICAL vulnerabilities (report-only, `exit-code: 0`); SBOM and provenance are emitted by `docker/build-push-action` |
 | `deploy.yml` | After backend-ci / frontend-ci on `main`, or manual | Deploy to the configured target (Render hook or SSH + `scripts/deploy.sh`) with health smoke tests — **opt-in**: skips cleanly until a target secret exists |
 
 ### Deployment targets
