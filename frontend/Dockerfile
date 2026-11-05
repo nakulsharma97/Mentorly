@@ -1,12 +1,15 @@
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim AS build
 
 WORKDIR /app
 
-ENV NODE_ENV=production
-
+# NODE_ENV must NOT be "production" in the build stage: npm omits
+# devDependencies when it is set, and vite plus its React/compression plugins
+# live in devDependencies. With NODE_ENV=production here the install "succeeds"
+# but node_modules/vite is absent and `npm run build` dies with
+# "'vite' is not recognized". The nginx runtime stage below still sets it.
 COPY package*.json ./
 
-RUN npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 
 COPY . .
 

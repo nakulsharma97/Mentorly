@@ -1,0 +1,84 @@
+name: docker-build
+
+# Guards the Docker build definitions that deployments depend on. A change to a
+# Dockerfile, a dependency manifest or an nginx config must still produce a
+# buildable image, so drift fails the pull request instead of a deploy.
+#
+# Covered here: backend/Dockerfile (render.yaml `mentorly-api` + the GHCR image)
+# and frontend/Dockerfile.render (render.yaml `mentorly-web`). Nothing is pushed
+# from this workflow.
+#
+# Not covered (see docs/DEPLOYMENT.md): frontend/Dockerfile (compose/VPS, TLS on
+# 443) and the repo-root ./Dockerfile (single-container image).
+on:
+  pull_request:
+    paths:
+      - "backend/Dockerfile"
+      - "backend/.dockerignore"
+      - "backend/pom.xml"
+      - "frontend/Dockerfile"
+      - "frontend/Dockerfile.render"
+      - "frontend/.dockerignore"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - "frontend/nginx.conf"
+      - "frontend/nginx.render.conf.template"
+      - "frontend/docker-entrypoint.sh"
+      - ".github/workflows/docker-build.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/Dockerfile"
+      - "backend/.dockerignore"
+      - "backend/pom.xml"
+      - "frontend/Dockerfile"
+      - "frontend/Dockerfile.render"
+      - "frontend/.dockerignore"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - "frontend/nginx.conf"
+      - "frontend/nginx.render.conf.template"
+      - "frontend/docker-entrypoint.sh"
+      - ".github/workflows/docker-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ── Render SPA image (nginx serving the Vite bundle, proxies /api) ────────
+  frontend-render-image:
+    name: Build frontend/Dockerfile.render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+
+      - name: Build image (no push)
+        run: |
+          docker build \
+            --file frontend/Dockerfile.render \
+            --tag mentorly-web:ci \
+            frontend
+
+      - name: Report image size
+        run: docker image ls mentorly-web:ci
+
+  # ── Spring Boot image (used by render.yaml and pushed to GHCR) ────────────
+  backend-image:
+    name: Build backend/Dockerfile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+
+      - name: Build image (no push)
+        run: |
+          docker build \
+            --file backend/Dockerfile \
+            --tag mentorly-api:ci \
+            backend
+
+      - name: Report image size
+        run: docker image ls mentorly-api:ci
