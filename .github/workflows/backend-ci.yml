@@ -207,7 +207,11 @@ jobs:
   # Runs only on pull requests that touch the migration directory.
   check-migration-immutability:
     name: Check migration immutability
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.changed_files, 'backend/src/main/resources/db/migration')
+    # Runs on every pull request: the diff below is the only reliable way to
+    # know whether db/migration changed. (Do NOT gate on
+    # `github.event.pull_request.changed_files` — that field is a count, not a
+    # list of paths.) The job exits 0 immediately when nothing changed.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -217,12 +221,14 @@ jobs:
 
       - name: Check for modified/deleted/renamed migrations
         run: |
-          BASE_REF="${{ github.event.pull_request.base.ref }}"
-          echo "Checking migrations changed vs ${BASE_REF}..."
+          # base.sha is always present in the checked-out history; a remote
+          # tracking branch (origin/<base>) is not guaranteed to exist.
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          echo "Checking migrations changed vs ${BASE_SHA}..."
 
           # Get the list of changed files (A = added, M = modified,
           # D = deleted, R = renamed, C = copied)
-          CHANGED=$(git diff --name-status "origin/${BASE_REF}...HEAD" \
+          CHANGED=$(git diff --name-status "${BASE_SHA}...HEAD" \
             -- "backend/src/main/resources/db/migration/" | grep -E '^[AMRDC]' || true)
 
           if [ -z "$CHANGED" ]; then

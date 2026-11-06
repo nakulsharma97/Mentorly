@@ -630,7 +630,7 @@ Everything else is **report-only today**:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `backend-ci.yml` | PR / push / release | Backend `mvn -B verify` (tests + JaCoCo gate + report-only Checkstyle/PMD) + Trivy image scan (report-only) on `main`/release; migration immutability check on PRs that touch `db/migration/` |
+| `backend-ci.yml` | PR / push / release | Backend `mvn -B verify` (tests + JaCoCo gate + report-only Checkstyle/PMD) + Trivy image scan (report-only) on `main`/release; on pull requests the `check-migration-immutability` job fails if an existing `db/migration/` file was modified, deleted or renamed (new files are allowed) |
 | `frontend-ci.yml` | PR / push | Web: lint + unit tests + build (+ e2e only when `PLAYWRIGHT_BACKEND_URL` is set) |
 | `docker-build.yml` | PR / push touching a Dockerfile, `package*.json`, `pom.xml` or nginx file | `docker build` (no push) for `backend/Dockerfile` and `frontend/Dockerfile.render`, so a broken build definition fails the pull request |
 | `security-scan.yml` | Weekly (Mon 03:00 UTC) + manual | OWASP dependency-check (needs the `NVD_API_KEY` secret) and `npm audit --omit=dev` — both report-only, reports uploaded as artifacts; also runs a weekly Trivy scan of the backend image (report-only) |
