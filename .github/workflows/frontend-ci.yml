@@ -41,8 +41,20 @@ jobs:
       - name: Lint frontend
         run: npm run lint
 
-      - name: Run unit tests
-        run: npm test
+      # Coverage runs with the thresholds configured in vite.config.js
+      # (statements 59 / branches 47 / functions 52 / lines 62). Vitest exits
+      # non-zero when a threshold is missed, so this step enforces the ratchet.
+      - name: Run unit tests with coverage
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: Build frontend
         run: npm run build
