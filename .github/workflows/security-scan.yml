@@ -1,0 +1,150 @@
+name: security-scan
+
+# Dependency vulnerability scanning.
+#
+# Kept OUT of backend-ci/frontend-ci on purpose: OWASP dependency-check needs
+# the NVD database, takes several minutes and is network-dependent, so it would
+# add noise to every pull request. Run it weekly and on demand instead.
+#
+# REPORT-ONLY for now: `dependency-check` is invoked with the POM's
+# failBuildOnCVSS=7 but `-DfailBuildOnCVSS=11` is passed so nothing can fail the
+# job yet; `npm audit` uses `|| true` for the same reason. Flip either one when
+# the team is ready to triage the current findings (see docs/DEVOPS_BASELINE.md).
+#
+# Required secret (repository or `security` environment): NVD_API_KEY
+#   Free key: https://nvd.nist.gov/developers/request-an-api-key
+#   Without it, dependency-check still runs but is slow and may be throttled.
+
+on:
+  schedule:
+    # Mondays 03:00 UTC
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "21"
+
+jobs:
+  # ── Backend: OWASP dependency-check ──────────────────────────────────────
+  backend-dependencies:
+    name: OWASP dependency-check (backend)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4.9.1
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      # The NVD data feed is hundreds of MB and updates incrementally. Caching
+      # it is what makes a weekly run ~2 minutes instead of ~15.
+      - name: Cache NVD data
+        uses: actions/cache@v4.3.0
+        with:
+          path: ~/.m2/repository/org/owasp/dependency-check-data
+          key: nvd-${{ github.run_id }}
+          restore-keys: |
+            nvd-
+
+      - name: Run dependency-check (report-only)
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          mvn -B -ntp org.owasp:dependency-check-maven:check \
+            -DnvdApiKey="${NVD_API_KEY}" \
+            -DfailBuildOnCVSS=11 \
+            -Dformats=HTML,JSON,SARIF
+
+      - name: Upload dependency-check report
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: dependency-check-report
+          path: backend/target/dependency-check-report.*
+          retention-days: 30
+          if-no-files-found: warn
+
+  # ── Image supply-chain scan (backend Docker image) ─────────────────────────
+  # Runs the same Trivy scan that backend-ci.yml runs after pushing the image,
+  # so the weekly scan can be compared against the per-push scan.
+  # Report-only: exit-code=0. See backend-ci.yml for the per-push scan.
+  backend-image-scan:
+    name: Trivy image scan (backend, weekly)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+
+      - name: Build backend image (no push)
+        run: |
+          docker build \
+            --file backend/Dockerfile \
+            --tag mentorly-api:security-scan \
+            backend
+
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image: mentorly-api:security-scan
+          severity: HIGH,CRITICAL
+          exit-code: 0
+          format: table
+          output: trivy-weekly-report.txt
+
+      - name: Upload weekly Trivy report
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: trivy-weekly-report
+          path: trivy-weekly-report.txt
+          retention-days: 30
+
+  # ── Frontend: npm audit ──────────────────────────────────────────────────
+  frontend-dependencies:
+    name: npm audit (frontend, prod dependencies)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Report-only: high/critical advisories are printed but the job stays
+      # green until the team decides to enforce this.
+      - name: npm audit (high and critical, production dependencies)
+        run: |
+          npm audit --omit=dev --audit-level=high | tee npm-audit.txt || true
+          echo "### npm audit (report-only)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 40 npm-audit.txt >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload npm audit report
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: npm-audit-report
+          path: frontend/npm-audit.txt
+          retention-days: 30
+          if-no-files-found: warn
