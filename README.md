@@ -464,7 +464,7 @@ erDiagram
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22+ (the same major as all Dockerfiles and CI)
 - Java 21
 - Maven 3.9+
 - Docker + Docker Compose (optional, for the full stack)
@@ -631,7 +631,7 @@ Everything else is **report-only today**:
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `backend-ci.yml` | PR / push / release | Backend `mvn -B verify` (tests + JaCoCo gate + report-only Checkstyle/PMD) + Trivy image scan (report-only) on `main`/release; on pull requests the `check-migration-immutability` job fails if an existing `db/migration/` file was modified, deleted or renamed (new files are allowed) |
-| `frontend-ci.yml` | PR / push | Web: lint + unit tests + build (+ e2e only when `PLAYWRIGHT_BACKEND_URL` is set) |
+| `frontend-ci.yml` | PR / push | Web: lint, unit tests **with coverage** (ratchet: statements 59 / branches 47 / functions 52 / lines 62 in `vite.config.js`), build, coverage artifact (+ e2e only when `PLAYWRIGHT_BACKEND_URL` is set) |
 | `docker-build.yml` | PR / push touching a Dockerfile, `package*.json`, `pom.xml` or nginx file | `docker build` (no push) for `backend/Dockerfile` and `frontend/Dockerfile.render`, so a broken build definition fails the pull request |
 | `security-scan.yml` | Weekly (Mon 03:00 UTC) + manual | OWASP dependency-check (needs the `NVD_API_KEY` secret) and `npm audit --omit=dev` — both report-only, reports uploaded as artifacts; also runs a weekly Trivy scan of the backend image (report-only) |
 | (backend-ci.yml) | On every push to main / release | After pushing the backend image to GHCR, runs `aquasecurity/trivy-action` scan of the image for HIGH/CRITICAL vulnerabilities (report-only, `exit-code: 0`); SBOM and provenance are emitted by `docker/build-push-action` |

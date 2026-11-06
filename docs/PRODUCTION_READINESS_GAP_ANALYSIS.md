@@ -1,8 +1,8 @@
 # Production Readiness Gap Analysis
 
-**Assessment Date**: April 19, 2026  
+**Assessment Date**: April 19, 2026 — container/CI sections re-checked 2026-11-06  
 **Project**: Skill Swapping Platform  
-**Current Status**: 75% Production Ready (Core + Ops, Missing Container/Infra)
+**Current Status**: 75% Production Ready (container definitions and CI gates exist; no deployment has been executed or verified from this environment)
 
 ---
 
@@ -131,46 +131,52 @@
 - Helm charts
 - Terraform IaC
 
-**Action**: Create Dockerfiles, docker-compose, K8s manifests
+**Action**: Dockerfiles and `docker-compose.yml` now exist (sections 1–2); K8s manifests are still absent (section 3).
 
 ---
 
 ## 🔴 IMPORTANT & MISSING
 
-### 1. Containerization (HIGH PRIORITY)
+### 1. Containerization
 
-**Status**: ❌ No Dockerfiles exist
-
-**Needed**:
+**Status**: ✅ Dockerfiles exist — **builds are unverified** (`docker` is not installed in this environment)
 
 ```
-backend/Dockerfile - Spring Boot app
-frontend/Dockerfile - React/Vite build
-docker-compose.yml - Local dev environment
-.dockerignore files
+backend/Dockerfile            - Spring Boot: multi-stage, non-root uid 10001, HEALTHCHECK
+frontend/Dockerfile           - Vite build + nginx with TLS on 443 (compose / VPS)
+frontend/Dockerfile.render    - Vite build + nginx proxying /api (render.yaml `mentorly-web`)
+Dockerfile + start.sh (root)  - single-container image; no automated target uses it
+.dockerignore files           - backend/, frontend/, repo root
 ```
 
-**Impact**: Can't deploy to cloud without containers  
-**Effort**: 2-3 hours  
-**Recommendation**: Add immediately
+`docker-build.yml` builds `backend/Dockerfile` and `frontend/Dockerfile.render` on any pull
+request that touches a Dockerfile, `package*.json`, `pom.xml` or nginx file, so a broken build
+definition fails the PR instead of the deploy. That workflow has never been executed (GitHub
+Actions cannot run locally).
 
 ### 2. Docker Compose for Local Dev (HIGH PRIORITY)
 
-**Status**: ❌ No docker-compose.yml
+**Status**: ✅ `docker-compose.yml` exists — **never started in this environment** (no Docker)
 
-**Needed**:
+Services: `mysql` (8.4), `backend` (Spring Boot), `frontend` (nginx). Hardening applied:
 
 ```yaml
-services:
-  backend: spring-boot-api (port 8080)
-   frontend: react-dev (port 5174)
-  mysql: database (port 3306)
-  redis: cache/session (port 6379) - optional
+ports:
+  - "127.0.0.1:3306:3306"   # loopback only, not exposed on a VPS
+  - "127.0.0.1:8080:8080"
+  - "127.0.0.1:5174:80"
+  - "127.0.0.1:${FRONTEND_HTTPS_PORT:-443}:443"
+environment:
+  MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+healthcheck:                 # backend waits on /actuator/health
 ```
 
-**Impact**: Developers can't spin up full stack locally  
-**Effort**: 1-2 hours  
-**Recommendation**: Add immediately for developer experience
+**Impact**: `docker compose up` fails fast on a missing credential instead of starting a
+half-configured stack; ports are not reachable from outside the host.  
+**Effort**: done  
+**Recommendation**: run it once on a machine with Docker before relying on it
 
 ### 3. Kubernetes Deployment (HIGH PRIORITY)
 
@@ -496,11 +502,17 @@ helm/
 | **Documentation**          | ✅ Complete      | 95%     |
 | **Security**               | ✅ Complete      | 95%     |
 | **Observability**          | ⚠️ Partial       | 70%     |
-| **Deployment Ready**       | 🔴 Missing       | 30%     |
-| **Infrastructure as Code** | 🔴 Missing       | 0%      |
+| **Deployment Ready**       | ⚠️ Partial       | 60%     |
+| **Infrastructure as Code** | ⚠️ Partial       | 50%     |
 | **Error Tracking**         | 🔴 Missing       | 0%      |
 | **Database Backup**        | 🔴 Missing       | 0%      |
 | **Overall**                | ⚠️ **75% Ready** | **75%** |
+
+> Deployment/IaC scores moved off 0 % because Dockerfiles, `docker-compose.yml`,
+> `render.yaml`, the CI workflows and the deploy workflow now exist. They are not
+> 100 % because **nothing here has been executed end-to-end**: Docker is not
+> installed in the assessment environment, GitHub Actions cannot run locally, and
+> no Render deploy was performed. Error tracking and database backup remain absent.
 
 ---
 

@@ -90,8 +90,11 @@ Run from `frontend/`, all with Node v24.16.0 / npm 11.13.0 and the committed
 | Functions | 52.39 % |
 | **Lines** | **62.46 %** |
 
-No coverage threshold is configured yet (`vite.config.js` `test` block has no
-`coverage.thresholds`), so these numbers are informational only.
+A ratchet threshold is now configured in `vite.config.js`
+(`test.coverage.thresholds`: statements ≥59, branches ≥47, functions ≥52, lines
+≥62) — just below the measured numbers so coverage cannot silently regress, and
+`frontend-ci.yml` runs `npm run test:coverage` so the gate is actually enforced.
+Measured again on 2026-11-06: 59.41 / 47.61 / 52.39 / **62.50 %**, exit 0.
 
 ## Static analysis — Checkstyle and PMD (report-only)
 
@@ -163,10 +166,10 @@ are mechanical and could be auto-fixed once, dropping the baseline substantially
 
 | Item | What was done | Commit |
 |---|---|---|
-| 4. Quality gates | Checkstyle + PMD already wired in pom.xml at verify phase (report-only). security-scan.yml already exists with weekly dependency-check + npm audit. Verified `mvn verify` runs both tools. | this turn |
-| 5. Frontend CI gates | Added coverage thresholds to `vite.config.js`: statements ≥59%, branches ≥47%, functions ≥52%, lines ≥62% (ratchet below baseline). Verified with `npm run test:coverage` — passes. | this turn |
-| 6. Image supply-chain | Added `aquasecurity/trivy-action@0.29.0` scan to backend-ci.yml after image push (HIGH/CRITICAL, report-only, exit-code:0). Enabled `provenance: true` and `sbom: true` on docker/build-push-action. Added weekly Trivy scan to security-scan.yml. Documented how to flip to gate. | this turn |
-| 7. docker-compose hardening | Bound all host ports to 127.0.0.1 only (MySQL 3306, backend 8080, frontend 5174/443). Made MYSQL_ROOT_PASSWORD, MYSQL_PASSWORD, JWT_SECRET required with `:?` syntax. Added backend healthcheck on /actuator/health. Documented MySQL 8.4 auth plugin note. | this turn |
+| 4. Quality gates | Checkstyle 3.6.0 (Checkstyle 10.26.1) + PMD 3.28.0 bound to `verify`, report-only (80 / 455 violations recorded, nothing mass-fixed). `dependency-check` deliberately left unbound; new `security-scan.yml` runs it weekly + on demand with the NVD cache and the `NVD_API_KEY` secret, plus `npm audit --omit=dev`. | `47c0dd7` |
+| 5. Frontend CI gates | Coverage thresholds in `vite.config.js` (59/47/52/62) and CI switched from `npm test` to `npm run test:coverage` so the ratchet actually gates. Verified: exit 0 at 59.41 / 47.61 / 52.39 / 62.50 %. Nightly e2e proposal written below — not implemented (needs secrets). | `5823f7a`, `6b431bb` |
+| 6. Image supply-chain | `aquasecurity/trivy-action@0.29.0` scan after the backend image push (HIGH/CRITICAL, report-only, `exit-code: 0`), report uploaded as an artifact; `provenance: true` + `sbom: true` on `docker/build-push-action@v6`; the same scan runs weekly in `security-scan.yml`. | `5823f7a` |
+| 7. docker-compose hardening | All host ports bound to `127.0.0.1` only (MySQL 3306, backend 8080, frontend 5174/443); `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `JWT_SECRET` required via `${VAR:?}` in both services; backend `healthcheck` on `/actuator/health`; MySQL 8.4 auth-plugin note documented. | `5823f7a` |
 
 ## Item 8: Deploy pipeline analysis (read, report, small fixes only)
 
@@ -249,3 +252,85 @@ This is a small, low-risk addition that catches "JVM up, DB down" failures.
 **Small fixes applied:** None required — deploy.yml is well-structured. The only
 potential issue is the `autoDeploy` question for Render, which is an open
 decision.
+
+---
+
+## Verification runs — 2026-11-06
+
+Environment: Windows 10 / Git Bash; Java 21.0.11; Maven 3.9.16; Node **v24.16.0**
+(npm 11.13.0) plus a portable **Node v22.23.4** (npm 10.9.9) for the Dockerfile
+check. **`docker`: not installed. `docker compose`: not installed. `actionlint`:
+not installed** — workflow files were validated with a YAML parser only.
+
+### Backend — `mvn -B verify`
+
+| # | Command | Result |
+|---|---|---|
+| 1 | `mvn -B verify` | **BUILD FAILURE**, 14:59 min — 894 tests, 1 failure: `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`. Pre-existing and out of scope (application code), but it stops the build before the `verify`-phase plugins run. |
+| 2 | `mvn -B verify -Dtest='!BookingLifecycleIntegrationTest#givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes' -Dsurefire.failIfNoSpecifiedTests=false` | **BUILD SUCCESS**, 14:08 min — 893 tests, 0 failures, 4 skipped. JaCoCo `check` passed; `checkstyle:check` reported **80** violations and PMD **455** violations with `failOnViolation=false`, so the build stayed green. |
+
+### Frontend
+
+| Command | Result |
+|---|---|
+| `npm run lint` | exit 0 |
+| `npm run test:coverage` | exit 0 — 47 files / 397 tests; statements 59.41 %, branches 47.61 %, functions 52.39 %, lines **62.50 %** (thresholds 59/47/52/62) |
+| `npm run build` | exit 0 — `✓ built in 16.44s` |
+
+### Item 1 reproduction — `NODE_ENV=production` in the build stage (Node v22.23.4)
+
+| Step | Result |
+|---|---|
+| `NODE_ENV=production npm ci` | **exit 0**, but `node_modules/vite` is **absent** — vite is a devDependency and npm omits dev deps in production mode |
+| `NODE_ENV=production npm run build` | **exit 1** — `'vite' is not recognized as an internal or external command` |
+| `NODE_ENV=production npm ci --include=dev` | exit 0 — `node_modules/vite` present |
+| `NODE_ENV=production npm run build` | **exit 0** — Vite build completes |
+
+This is the install/build step replayed outside Docker. **No `docker build` ran**
+(docker absent), so both frontend images and the SPA/`/api` proxy check remain
+**unverified as images**. Current definitions: `frontend/Dockerfile` line 12 and
+`frontend/Dockerfile.render` line 22 use `npm ci` in the `node:22-bookworm-slim`
+build stage with no `NODE_ENV`; `frontend/Dockerfile` sets `NODE_ENV=production`
+only in the `nginx:1.27-alpine` runtime stage.
+
+### Item 9 — migration immutability check, tested with sample changes
+
+| Case | Input | Expected | Observed |
+|---|---|---|---|
+| no migration change | empty diff | pass | PASS |
+| new migration added | `A  .../V83__new.sql` | pass | PASS |
+| existing migration deleted | `D  .../V9__insert_test_users.sql` | fail | FAIL |
+| existing migration renamed | `R100 .../V9__a.sql -> V9__b.sql` | fail | FAIL |
+| **real edit** of `V9__insert_test_users.sql` | `git diff --name-status` → `M  ...V9__insert_test_users.sql` | fail | FAIL |
+
+The file was restored with `git checkout --` afterwards; the working tree is clean
+for `db/migration/`. The job no longer depends on
+`github.event.pull_request.changed_files` (that field is a count, not a path list)
+and diffs against `github.event.pull_request.base.sha`.
+
+## Recommended, not implemented
+
+- **Pin GitHub Actions to commit SHAs.** The workflows use version tags
+  (`actions/checkout@v4.4.0`, `aquasecurity/trivy-action@0.29.0`, …). Tags are
+  movable; SHA pins are not. Recommended as a follow-up, not done here because it
+  changes every workflow file at once.
+- **Nightly Playwright e2e.** Proposal: a `schedule` workflow (e.g. 02:00 UTC)
+  that launches MySQL 8.4 + the backend (`docker compose up -d mysql backend` or
+  the GHCR image `ghcr.io/<owner>/mentorly-api:<sha>`), waits on `/actuator/health`,
+  then runs `npx playwright test e2e/booking-flow.spec.js e2e/booking-retry.spec.js`
+  with `PLAYWRIGHT_BACKEND_URL` and the seeded test users from
+  `V9__insert_test_users.sql`. Needs secrets `PLAYWRIGHT_BACKEND_URL`,
+  `E2E_USER_EMAIL`, `E2E_USER_PASSWORD` and a MySQL root password secret, so it was
+  **not implemented**.
+- **Checkstyle/PMD enforcement.** Options A (ratchet), B (baseline suppressions),
+  C (keep report-only) are laid out above; the build still does not fail.
+
+## Open decisions for the maintainer
+
+1. Which Dockerfiles to delete: repo-root `Dockerfile` + `start.sh` (no automated
+   target), and/or `frontend/Dockerfile` (compose/VPS + TLS path only). Nothing
+   deleted.
+2. Make Checkstyle/PMD fail the build (and at which threshold)?
+3. Set `autoDeploy: false` in `render.yaml` (only safe if `RENDER_DEPLOY_HOOK_URL`
+   is configured)?
+4. Add the nightly e2e workflow (needs the secrets listed above)?
