@@ -426,7 +426,10 @@ class BookingLifecycleIntegrationTest {
                 // Paginated response: the first booking lives in data.content.
                 .andExpect(jsonPath("$.data.content[0].id").value(bookingId))
                 .andExpect(jsonPath("$.data.content[0].bookingStatus").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.content[0].payment.status").value("ESCROWED"))
+                // The list is a read model (BookingListItemResponse): escrow state is a
+                // flat field, and payment-gateway internals are deliberately not exposed.
+                .andExpect(jsonPath("$.data.content[0].paymentStatus").value("ESCROWED"))
+                .andExpect(jsonPath("$.data.content[0].payment").doesNotExist())
                 .andExpect(jsonPath("$.data.content[0].session.id").isNumber())
                 .andExpect(jsonPath("$.data.content[0].session.mentor.id").value(mentor.getId()));
     }
