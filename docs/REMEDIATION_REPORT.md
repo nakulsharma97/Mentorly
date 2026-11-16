@@ -51,6 +51,7 @@ New behaviour means a new file with the next free version.
 | Full | `mvn -B verify` | **BUILD FAILURE** — 894 tests, **1 failure**, 4 skipped, 14:59 min |
 | Excluding the known failure | `mvn -B verify -Dtest='!BookingLifecycleIntegrationTest#givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes' -Dsurefire.failIfNoSpecifiedTests=false` | **BUILD SUCCESS** — 893 tests, 0 failures, 4 skipped, 14:08 min |
 | After the PART 2 fix (M-01) | `mvn -B verify` | **BUILD SUCCESS** — 894 tests, **0 failures**, 4 skipped, 07:18 min; "All coverage checks have been met", Checkstyle 80 / PMD 455 still report-only |
+| After PART 1 (REL-01, REL-02) | `mvn -B verify` | **BUILD SUCCESS** — **904 tests, 0 failures**, 4 skipped (10 new reliability tests) |
 
 The single failure was `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
 — pre-existing, in application code, and **it is why CI was red on `main` before any
@@ -106,7 +107,10 @@ weekly instead.
 
 ## PART 1 — reliability
 
-_Filled in when PART 1 is executed._
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| REL-01 | Every `@Scheduled` job dies on any database without MySQL advisory locks. `SchedulerLockService` runs `SELECT GET_LOCK(?, 0)` unconditionally, so on the H2 dev profile and in every `@SpringBootTest` it throws, the scheduler logs "Unexpected error occurred in scheduled task" each cycle, and the booking promotion, completion escalation and purges never run | **TESTED** — first failing test: `SchedulerLockServiceNonMySqlTest` (plain H2 pool, no alias) → 3 errors, `IllegalStateException: Could not acquire scheduler lock 'booking-lifecycle-promote'` caused by `Function "GET_LOCK" not found`. The same stack trace was already visible in every full `mvn verify` run | `SchedulerLockService` now falls back to a per-JVM `ReentrantLock` when the database rejects `GET_LOCK` as an unknown function, and caches that decision. A connectivity/permission failure is explicitly **not** treated as a missing function, so a broken MySQL deployment still fails loudly instead of silently running every job on every replica | One extra failing query on the first run against a non-MySQL database, then a warning once per process. The in-process lock is only correct for a single instance, which is exactly the H2 dev/test case | The MySQL path is unchanged and still covered by the alias-based `SchedulerLockServiceH2IntegrationTest` plus the tagged MySQL 8 test. Live multi-replica behaviour remains UNVERIFIED |
+| REL-02 | Notifications are pushed to the WebSocket/STOMP transports inside the caller's transaction. A rolled-back booking, payment or dispute therefore still told both parties it happened, and a client that refetched on the push could read pre-commit state | **TESTED** — first failing tests: `NotificationAfterCommitTest.thePushWaitsForTheCommit` and `aRolledBackTransactionNeverPushes` (both `Never wanted here: webSocketHandler.broadcastToUser`) | `NotificationService` now registers the push as a transaction synchronization and delivers in `afterCommit`; callers without a transaction still get an immediate push. Failing pushes are logged rather than propagated, matching the existing STOMP rule | Delivery is now coupled to commit, so a very long transaction delays the realtime alert by its duration | Email delivery still runs inside the transaction (unchanged). Multi-transport ordering between the legacy handler and STOMP is unchanged |
 
 ## PART 2 — money correctness
 
