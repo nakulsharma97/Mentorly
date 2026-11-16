@@ -71,21 +71,24 @@ public class AdminNotificationService {
         String scope = broadcast.getTargetScope() == null ? "ALL" : broadcast.getTargetScope();
         Map<String, Object> detail = parseDetail(broadcast.getTargetDetail());
 
-        List<User> users = new ArrayList<>();
+        // Audience resolution only ever needs ids. Asking for User entities made
+        // the database hydrate a full row (every column) per recipient — and the
+        // "all users" scope hydrated the entire users table — just to read
+        // getId(). The id projections keep the work proportional to the number
+        // of recipients, not to recipients x columns.
+        List<Long> ids = new ArrayList<>();
         switch (scope) {
-            case "MENTORS" -> users.addAll(userRepository
-                    .findByRoleAndEnabledTrueOrderByLastActiveAtDesc(UserRole.MENTOR));
-            case "LEARNERS" -> users.addAll(userRepository
-                    .findByRoleAndEnabledTrueOrderByLastActiveAtDesc(UserRole.LEARNER));
-            case "VERIFIED_MENTORS" -> users.addAll(userRepository
-                    .findByRoleAndMentorVerifiedTrueAndEnabledTrue(UserRole.MENTOR));
-            case "UNVERIFIED_MENTORS" -> users.addAll(userRepository
-                    .findByRoleAndMentorVerifiedFalseAndEnabledTrue(UserRole.MENTOR));
+            case "MENTORS" -> ids.addAll(userRepository.findEnabledUserIdsByRoleDesc(UserRole.MENTOR));
+            case "LEARNERS" -> ids.addAll(userRepository.findEnabledUserIdsByRoleDesc(UserRole.LEARNER));
+            case "VERIFIED_MENTORS" -> ids.addAll(
+                    userRepository.findEnabledUserIdsByRoleAndMentorVerified(UserRole.MENTOR, true));
+            case "UNVERIFIED_MENTORS" -> ids.addAll(
+                    userRepository.findEnabledUserIdsByRoleAndMentorVerified(UserRole.MENTOR, false));
             case "ROLES" -> {
                 for (Object raw : stringList(detail.get("roles"))) {
                     try {
                         UserRole role = UserRole.valueOf(String.valueOf(raw).toUpperCase());
-                        users.addAll(userRepository.findByRoleAndEnabledTrueOrderByLastActiveAtDesc(role));
+                        ids.addAll(userRepository.findEnabledUserIdsByRoleDesc(role));
                     } catch (IllegalArgumentException ignored) {
                         // skip unknown roles
                     }
@@ -97,22 +100,14 @@ public class AdminNotificationService {
                     if (s.isEmpty()) {
                         continue;
                     }
-                    users.addAll(userRepository
-                            .findByRoleAndEnabledTrueAndSkillsContainingIgnoreCaseOrderByLastActiveAtDesc(
-                                    UserRole.MENTOR, s));
-                    users.addAll(userRepository
-                            .findByRoleAndEnabledTrueAndSkillsContainingIgnoreCaseOrderByLastActiveAtDesc(
-                                    UserRole.LEARNER, s));
+                    ids.addAll(userRepository.findEnabledUserIdsByRoleAndSkill(UserRole.MENTOR, s));
+                    ids.addAll(userRepository.findEnabledUserIdsByRoleAndSkill(UserRole.LEARNER, s));
                 }
             }
             case "SPECIFIC_USERS" -> {
-                List<Long> ids = longList(detail.get("userIds"));
-                if (!ids.isEmpty()) {
-                    for (User u : userRepository.findAllById(ids)) {
-                        if (u.isEnabled()) {
-                            users.add(u);
-                        }
-                    }
+                List<Long> requested = longList(detail.get("userIds"));
+                if (!requested.isEmpty()) {
+                    ids.addAll(userRepository.findEnabledUserIdsByIdIn(requested));
                 }
             }
             case "SESSION_PARTICIPANTS" -> {
@@ -123,12 +118,12 @@ public class AdminNotificationService {
                     }
                     for (Booking b : bookingRepository.findBySessionId(sessionId)) {
                         if (b.getLearner() != null && b.getLearner().isEnabled()) {
-                            users.add(b.getLearner());
+                            ids.add(b.getLearner().getId());
                         }
                     }
                     sessionRepository.findById(sessionId).ifPresent(s -> {
                         if (s.getMentor() != null && s.getMentor().isEnabled()) {
-                            users.add(s.getMentor());
+                            ids.add(s.getMentor().getId());
                         }
                     });
                 }
@@ -141,7 +136,7 @@ public class AdminNotificationService {
                         verificationRepository.findByStatusOrderByCreatedAtAsc(status)
                                 .forEach(r -> {
                                     if (r.getMentor() != null && r.getMentor().isEnabled()) {
-                                        users.add(r.getMentor());
+                                        ids.add(r.getMentor().getId());
                                     }
                                 });
                     } catch (IllegalArgumentException ignored) {
@@ -150,10 +145,10 @@ public class AdminNotificationService {
                 }
             }
             // case "ALL" and unknown scopes fall through to all enabled users
-            default -> users.addAll(userRepository.findAll().stream().filter(User::isEnabled).toList());
+            default -> ids.addAll(userRepository.findEnabledUserIds());
         }
 
-        return users.stream().map(User::getId).distinct().toList();
+        return ids.stream().distinct().toList();
     }
 
     // ═══════════════════════════════════════════════════════════

@@ -53,6 +53,7 @@ New behaviour means a new file with the next free version.
 | After the PART 2 fix (M-01) | `mvn -B verify` | **BUILD SUCCESS** — 894 tests, **0 failures**, 4 skipped, 07:18 min; "All coverage checks have been met", Checkstyle 80 / PMD 455 still report-only |
 | After PART 1 (REL-01, REL-02) | `mvn -B verify` | **BUILD SUCCESS** — **904 tests, 0 failures**, 4 skipped (10 new reliability tests) |
 | After PART 3 (SEC-01) | `mvn -B verify` | **BUILD SUCCESS** — **907 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 still report-only |
+| After PART 4 (PERF-01) | `mvn -B verify` | **BUILD SUCCESS** — **910 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 unchanged |
 
 The single failure was `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
 — pre-existing, in application code, and **it is why CI was red on `main` before any
@@ -129,7 +130,10 @@ weekly instead.
 
 ## PART 4 — performance
 
-_Filled in when PART 4 is executed._
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| PERF-01 | Broadcast audience resolution hydrated whole `User` entities only to read their ids: `findAll()` for the "all users" scope (the entire users table, every column, in the persistence context), and the full-entity query for every role / verification / skill scope | **TESTED** — first failing tests: `AdminNotificationAudienceTest` (3/3 red: `expected: <[11, 12, 13]> but was: <[]>` because the id queries were never used) | Added id projections to `UserRepository` (`findEnabledUserIds`, `…ByRoleDesc`, `…ByRoleAndMentorVerified`, `…ByRoleAndSkill`, `…ByIdIn`) and switched `resolveAudience` to collect ids. Audience order on the role queries is preserved with the same `lastActiveAt DESC` ordering | One extra repository method per scope; `SESSION_PARTICIPANTS` and `VERIFICATION_REQUESTS` still walk their (bounded) entities because they filter on the related row | **No wall-clock benchmark was run.** The measured fact is the work removed: the audience no longer loads user rows at all — it reads ids. Payload/throughput numbers are UNVERIFIED. `SKILLS` matching still uses `LIKE '%…%'`, which cannot use an index |
+| PERF-02 | _Premise from the brief:_ mentor search runs 4 queries per mentor on page 1 (N+1) | **DISPROVED** (TESTED, see T-04): `MentorSearchQueryCountMySqlTest` passes with a constant statement count — `[perf] search size=20 statements=6, size=50 statements=6` | No change | — | Statement count is not row count: the 22k-row seed shows constant statements, but response-time and payload were not measured |
 
 ## PART 5 — maintainability
 

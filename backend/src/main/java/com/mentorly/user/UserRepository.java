@@ -81,6 +81,33 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
       List<User> findByRoleAndEnabledTrueOrderByLastActiveAtDesc(UserRole role);
 
+      // ── Id projections for audience resolution ────────────────────────────
+      // A broadcast only needs user IDs, but resolving them through the entity
+      // queries above hydrates a full row (every column, ~40 fields) per user —
+      // and the "all users" audience hydrated the entire table. These return
+      // ids only, so the cost is the index + id, not the entity.
+
+      @Query("SELECT u.id FROM User u WHERE u.enabled = true")
+      List<Long> findEnabledUserIds();
+
+      @Query("SELECT u.id FROM User u WHERE u.enabled = true AND u.role = :role "
+              + "ORDER BY u.lastActiveAt DESC")
+      List<Long> findEnabledUserIdsByRoleDesc(@Param("role") UserRole role);
+
+      @Query("SELECT u.id FROM User u WHERE u.enabled = true AND u.role = :role "
+              + "AND u.mentorVerified = :verified")
+      List<Long> findEnabledUserIdsByRoleAndMentorVerified(@Param("role") UserRole role,
+              @Param("verified") boolean verified);
+
+      @Query("SELECT u.id FROM User u WHERE u.enabled = true AND u.role = :role "
+              + "AND LOWER(u.skills) LIKE LOWER(CONCAT('%', :skill, '%')) "
+              + "ORDER BY u.lastActiveAt DESC")
+      List<Long> findEnabledUserIdsByRoleAndSkill(@Param("role") UserRole role,
+              @Param("skill") String skill);
+
+      @Query("SELECT u.id FROM User u WHERE u.enabled = true AND u.id IN :ids")
+      List<Long> findEnabledUserIdsByIdIn(@Param("ids") java.util.Collection<Long> ids);
+
       /**
        * Paginated mentor-directory query for the search endpoint's no-criteria
        * branch. Filters enabled + profile-completed + APPROVED mentors entirely
