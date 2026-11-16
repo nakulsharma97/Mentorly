@@ -22,9 +22,6 @@ import java.time.OffsetDateTime;
  * notification pipeline (DB + WebSocket push), then tracks delivery,
  * read, click, and dismissal counts for the admin notification center.
  */
-/**
- * Encapsulates notification broadcast.
- */
 @Getter
 @Setter
 @Entity

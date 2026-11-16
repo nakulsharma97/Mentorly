@@ -2,9 +2,6 @@ package com.mentorly.analytics;
 
 import java.util.List;
 
-/**
- * Encapsulates analytics dtos.
- */
 public final class AnalyticsDtos {
     private AnalyticsDtos() {
     }

@@ -28,9 +28,6 @@ import java.time.OffsetDateTime;
         @Index(name = "idx_audit_action", columnList = "action"),
         @Index(name = "idx_audit_created_at", columnList = "created_at")
 })
-/**
- * Encapsulates audit log.
- */
 @NoArgsConstructor
 @AllArgsConstructor
 public class AuditLog {

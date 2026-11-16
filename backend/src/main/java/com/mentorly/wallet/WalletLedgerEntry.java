@@ -17,9 +17,6 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates wallet ledger entry.
- */
 @Getter
 @Setter
 @Entity

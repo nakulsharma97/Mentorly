@@ -30,9 +30,6 @@ import java.util.UUID;
  * Implementation of MeetingProviderService for Google Calendar.
  * Handles automatic Google Meet link generation using Google Calendar API.
  */
-/**
- * Encapsulates google calendar meeting provider.
- */
 @Slf4j
 @Component
 @RequiredArgsConstructor

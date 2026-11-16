@@ -9,9 +9,6 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
 
-/**
- * Encapsulates skill.
- */
 @Getter
 @Setter
 @Entity

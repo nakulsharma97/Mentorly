@@ -21,9 +21,6 @@ import java.time.OffsetDateTime;
 @Table(name = "payment_idempotency_keys", uniqueConstraints = @UniqueConstraint(
         name = "uk_payment_idempotency", columnNames = {
         "user_id", "endpoint", "idempotency_key" }))
-/**
- * Encapsulates payment idempotency key.
- */
 public class PaymentIdempotencyKey {
 
     @Id

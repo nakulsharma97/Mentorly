@@ -11,9 +11,6 @@ import java.util.List;
  * aggregates the results. If multiple detectors fire, the strongest signal
  * (highest confidence) wins so the flag carries a single primary source.
  */
-/**
- * Encapsulates moderation scanner.
- */
 @Service
 @RequiredArgsConstructor
 public class ModerationScanner {

@@ -22,9 +22,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Encapsulates booking chat web socket.
- */
 @Slf4j
 @Component
 @RequiredArgsConstructor

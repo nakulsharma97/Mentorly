@@ -19,9 +19,6 @@ import java.time.OffsetDateTime;
  * backoff. Each authentication flow keeps its own row (and counter), keyed by
  * {@link AttemptType}, so flows never exhaust each other's quotas.
  */
-/**
- * Encapsulates login attempt.
- */
 @Entity
 @Table(name = "login_attempts")
 @Getter

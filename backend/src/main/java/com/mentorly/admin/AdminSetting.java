@@ -12,9 +12,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates admin setting.
- */
 @Getter
 @Setter
 @Entity

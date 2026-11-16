@@ -22,9 +22,6 @@ import java.util.UUID;
  * Only one admin user is ever allowed in the system — signups with
  * {@code UserRole.ADMIN} are rejected in {@code AuthService}.
  */
-/**
- * Encapsulates admin data initializer.
- */
 @Component
 @RequiredArgsConstructor
 @Slf4j

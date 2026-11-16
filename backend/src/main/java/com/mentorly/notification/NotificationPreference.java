@@ -15,9 +15,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates notification preference.
- */
 @Getter
 @Setter
 @Entity

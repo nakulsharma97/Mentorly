@@ -16,9 +16,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Encapsulates endpoint rate limit filter.
- */
 @Slf4j
 @Component
 public class EndpointRateLimitFilter extends OncePerRequestFilter {

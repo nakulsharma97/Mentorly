@@ -12,9 +12,6 @@ import lombok.Getter;
 import lombok.Setter;
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates refresh token session.
- */
 @Getter
 @Setter
 @Entity

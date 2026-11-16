@@ -17,9 +17,6 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates mentor verification request.
- */
 @Getter
 @Setter
 @Entity

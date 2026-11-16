@@ -17,9 +17,6 @@ import lombok.Setter;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates user project.
- */
 @Getter
 @Setter
 @NoArgsConstructor

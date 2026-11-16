@@ -20,9 +20,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates session request.
- */
 @Getter
 @Setter
 @Entity

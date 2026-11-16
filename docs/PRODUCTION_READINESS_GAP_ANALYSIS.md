@@ -12,7 +12,7 @@
 
 - ✅ Authentication (JWT + OAuth2)
 - ✅ Booking lifecycle with idempotency
-- ✅ Payment flow with simulated gateway adapters + real idempotency keys
+- ✅ Payment flow with real Razorpay + Stripe adapters and real idempotency keys (tests use mocks; no live gateway was called)
 - ✅ Session management
 - ✅ User roles (Learner/Mentor/Admin)
 - ✅ Rate limiting per endpoint
@@ -65,7 +65,7 @@
 
 ### Database
 
-- ✅ Flyway migrations (V1-V15)
+- ✅ Flyway migrations (83 files, `V1` … `V82`; see `docs/REMEDIATION_REPORT.md` for the migration log)
 - ✅ Normalized schema
 - ✅ Proper indexing
 - ✅ Foreign key constraints

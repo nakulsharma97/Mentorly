@@ -8,9 +8,6 @@ import org.springframework.stereotype.Component;
  * Configuration properties for Google Calendar API.
  * Read from application.properties or environment variables.
  */
-/**
- * Encapsulates google calendar properties.
- */
 @Data
 @Component
 @ConfigurationProperties(prefix = "google.calendar")

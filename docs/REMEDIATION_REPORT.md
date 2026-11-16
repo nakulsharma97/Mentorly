@@ -54,6 +54,7 @@ New behaviour means a new file with the next free version.
 | After PART 1 (REL-01, REL-02) | `mvn -B verify` | **BUILD SUCCESS** — **904 tests, 0 failures**, 4 skipped (10 new reliability tests) |
 | After PART 3 (SEC-01) | `mvn -B verify` | **BUILD SUCCESS** — **907 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 still report-only |
 | After PART 4 (PERF-01) | `mvn -B verify` | **BUILD SUCCESS** — **910 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 unchanged |
+| After PART 5 (MAINT-01/02) | `mvn -B verify` | **BUILD SUCCESS** — **910 tests, 0 failures**, 4 skipped; coverage gate met |
 
 The single failure was `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
 — pre-existing, in application code, and **it is why CI was red on `main` before any
@@ -137,7 +138,11 @@ weekly instead.
 
 ## PART 5 — maintainability
 
-_Filled in when PART 5 is executed._
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| MAINT-01 | 86 classes opened with a placeholder Javadoc (`Encapsulates admin setting.`, `Encapsulates booking business logic.`) that restated the class name. In several files it sat on top of the real Javadoc, so the first thing a reader (or an IDE tooltip) showed was noise, and genuine documentation started one paragraph later | **TESTED (count)** — 86 classes matched `/\*\*\n \* Encapsulates …\.\n \*/` before; **0** after. `mvn -DskipTests compile` clean, full suite green after the removal | Removed the 84 single-line placeholder blocks outright; the two that were the opening line of a real Javadoc (`StompWebSocketConfig`, `FavoriteMentorService`) were rewritten into actual summaries | None — comments only, no code touched. 252 deleted lines across 84 files makes this diff noisy to review | No automated guard stops the pattern from returning; a source-hygiene check would be the follow-up |
+| MAINT-02 | `docs/PRODUCTION_READINESS_GAP_ANALYSIS.md` claimed "Flyway migrations (V1-V15)" (83 files, `V1` … `V82`) and "simulated gateway adapters" (Razorpay and Stripe adapters are real; only the tests mock them) | **READ** — the two claims contradicted `backend/src/main/resources/db/migration/` and `payment/RazorpayAdapter.java` / `StripeAdapter.java` | Corrected both claims | — | The rest of that document was not re-audited line by line |
+| MAINT-03 | _Candidate:_ the 10 % platform fee is duplicated in the admin payout path | **DISPROVED** (READ): `PlatformFee` owns the arithmetic and both `BookingLifecycleService.releaseEscrowForCompletedBooking` and `AdminService.releasePayment` read `app.booking.platform-fee-percent` with `PlatformFee.DEFAULT_PERCENT` as the fallback. No hardcoded `0.10` remains in the money code | No change | — | A configured value different from 10 % is not covered by an integration test |
 
 ## Still UNVERIFIED or open
 
