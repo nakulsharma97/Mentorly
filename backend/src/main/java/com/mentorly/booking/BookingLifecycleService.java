@@ -388,6 +388,25 @@ public class BookingLifecycleService {
      * cycle (e.g. booking A waiting for user U while booking B holds U and waits
      * for A). No transaction ever takes these locks in a different order.
      */
+    /**
+     * Copies the linked payment's status onto {@link Booking#getPaymentStatus()}.
+     *
+     * <p>That column duplicates {@code payments.status}, but it is not decorative:
+     * {@link Booking#isApprovedForJoin()} and the live-session join gate read it,
+     * and {@code GET /api/v1/bookings} reports it. Nothing ever wrote it after the
+     * {@code PENDING} default, so an accepted booking with money in escrow still
+     * said PENDING to every reader and could never satisfy the join gate. Every
+     * money transition in this class now mirrors the payment here, so the two can
+     * no longer drift apart.
+     */
+    private void mirrorPaymentStatus(Booking booking, Payment payment) {
+        if (booking == null || payment == null || payment.getStatus() == null) {
+            return;
+        }
+        booking.setPaymentStatus(payment.getStatus());
+        bookingRepository.save(booking);
+    }
+
     private Booking loadBookingWithLock(Long bookingId) {
         return bookingRepository.findByIdWithLock(bookingId)
                 .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
@@ -572,6 +591,10 @@ public class BookingLifecycleService {
             Payment locked = existingPayment.getId() == null
                     ? existingPayment
                     : paymentRepository.findByIdWithLock(existingPayment.getId()).orElse(existingPayment);
+            // No write here: the payment row is already linked and the booking's
+            // mirrored payment_status was set when that payment was created or
+            // verified (see PaymentService). Releasing the booking lock without a
+            // statement keeps this path a pure read, as it has always been.
             LOG.info("Payment already exists for booking {}, status={} — skipping wallet escrow",
                     booking.getId(), locked.getStatus());
             return;
@@ -607,7 +630,7 @@ public class BookingLifecycleService {
 
         payment = paymentRepository.save(payment);
         booking.setPayment(payment);
-        bookingRepository.save(booking);
+        mirrorPaymentStatus(booking, payment);
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -950,6 +973,7 @@ public class BookingLifecycleService {
 
         payment.setStatus(PaymentStatus.RELEASED);
         paymentRepository.save(payment);
+        mirrorPaymentStatus(booking, payment);
     }
 
     /**
@@ -980,6 +1004,7 @@ public class BookingLifecycleService {
         if (locked.getStatus() == PaymentStatus.REFUNDED) {
             LOG.info("booking_refund_already_processed bookingId={} paymentId={}",
                     booking.getId(), locked.getId());
+            mirrorPaymentStatus(booking, locked);
             return FULL_REFUND_PERCENT;
         }
         if (locked.getStatus() != PaymentStatus.ESCROWED
@@ -990,7 +1015,9 @@ public class BookingLifecycleService {
         // Gateway-first, idempotent refund — the external gateway is called
         // before the DB status flips; a gateway failure propagates and rolls
         // back the whole cancellation.
-        paymentService.refundForCancellation(locked.getId(), locked.getAmount(), "Booking cancelled");
+        Payment refunded = paymentService.refundForCancellation(locked.getId(), locked.getAmount(),
+                "Booking cancelled");
+        mirrorPaymentStatus(booking, refunded);
         LOG.info("booking_refund_requested bookingId={} sessionId={} paymentId={} gateway={}",
                 booking.getId(), booking.getSession().getId(), locked.getId(), locked.getGateway());
 

@@ -50,10 +50,11 @@ New behaviour means a new file with the next free version.
 |---|---|---|
 | Full | `mvn -B verify` | **BUILD FAILURE** — 894 tests, **1 failure**, 4 skipped, 14:59 min |
 | Excluding the known failure | `mvn -B verify -Dtest='!BookingLifecycleIntegrationTest#givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes' -Dsurefire.failIfNoSpecifiedTests=false` | **BUILD SUCCESS** — 893 tests, 0 failures, 4 skipped, 14:08 min |
+| After the PART 2 fix (M-01) | `mvn -B verify` | **BUILD SUCCESS** — 894 tests, **0 failures**, 4 skipped, 07:18 min; "All coverage checks have been met", Checkstyle 80 / PMD 455 still report-only |
 
-The single failure is `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
-— pre-existing, in application code, and **it is why CI is red on `main` before any
-of this work**. It is tracked as `REL-00`.
+The single failure was `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
+— pre-existing, in application code, and **it is why CI was red on `main` before any
+of this work**. It is fixed in PART 2 as `M-01`.
 
 Coverage from `backend/target/site/jacoco/jacoco.csv` (last run):
 
@@ -109,7 +110,9 @@ _Filled in when PART 1 is executed._
 
 ## PART 2 — money correctness
 
-_Filled in when PART 2 is executed._
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| M-01 | `bookings.payment_status` was never written after its `PENDING` default, so a booking with money already in escrow still reported `PENDING` to `GET /api/v1/bookings` — and to the two gates that read that column (`Booking.isApprovedForJoin()`, the live-session join check) | **TESTED** — first failing check: `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes` → `JSON path "$.data.content[0].paymentStatus" expected:<ESCROWED> but was:<PENDING>`. Cause confirmed by search: no `setPaymentStatus` call existed anywhere in `backend/src/main` | Mirror `payments.status` onto the booking at every money transition: `holdEscrowForAcceptedBooking`, `releaseEscrowForCompletedBooking` and `refundEscrowForCancelledBooking` in `BookingLifecycleService`; order creation, gateway verify (both outcomes), refund, cancellation refund and the admin status override in `PaymentService` (via the new `BookingRepository.findFirstByPaymentId`). The already-linked hold path stays a pure read | One extra booking UPDATE per money transition; `holdEscrow…` still deliberately writes nothing when a payment row already exists (two unit tests pin that) | Bookings written **before** this change keep a stale `PENDING` until their payment next changes — no backfill migration was added (it would consume V83 and nothing asks for one). Live gateway flows remain UNVERIFIED |
 
 ## PART 3 — security
 
