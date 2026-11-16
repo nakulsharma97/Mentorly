@@ -105,8 +105,11 @@ public class PaymentService {
 
         Payment saved = paymentRepository.save(payment);
 
-        // Link payment to booking
+        // Link payment to booking. The booking's denormalised payment_status is
+        // mirrored as well, so the join/review gates see INITIATED while the
+        // gateway capture is still in flight instead of the PENDING default.
         booking.setPayment(saved);
+        booking.setPaymentStatus(saved.getStatus());
         bookingRepository.save(booking);
 
         // Save idempotency key
@@ -181,6 +184,7 @@ public class PaymentService {
             payment.setPaymentId(paymentGatewayId);
             payment.setSignature(signature);
             Payment saved = paymentRepository.save(payment);
+            mirrorPaymentStatusToBooking(saved);
 
             LOG.warn("Payment verification failed: id={}, orderId={}, paymentGatewayId={}",
                     paymentId, payment.getOrderId(), paymentGatewayId);
@@ -193,6 +197,7 @@ public class PaymentService {
         payment.setSignature(signature);
         payment.setStatus(PaymentStatus.ESCROWED);
         Payment saved = paymentRepository.save(payment);
+        mirrorPaymentStatusToBooking(saved);
 
         incrementCounter("payment.verification.success");
         LOG.info("Payment verified and completed: id={}, orderId={}, paymentGatewayId={}",
@@ -240,6 +245,7 @@ public class PaymentService {
 
         payment.setStatus(PaymentStatus.REFUNDED);
         Payment saved = paymentRepository.save(payment);
+        mirrorPaymentStatusToBooking(saved);
 
         incrementCounter("payment.refund.processed");
         LOG.info("Payment refunded: id={}, amount={}, reason={}",
@@ -296,6 +302,7 @@ public class PaymentService {
 
         payment.setStatus(PaymentStatus.REFUNDED);
         Payment saved = paymentRepository.save(payment);
+        mirrorPaymentStatusToBooking(saved);
         incrementCounter("payment.refund.processed");
         return saved;
     }
@@ -419,11 +426,33 @@ public class PaymentService {
         PaymentStatus previous = payment.getStatus();
         payment.setStatus(newStatus);
         Payment saved = paymentRepository.save(payment);
+        mirrorPaymentStatusToBooking(saved);
         incrementCounter("payment.status.transition", "from", previous.name(), "to", newStatus.name());
         return saved;
     }
 
     // --- Private helpers ---
+
+    /**
+     * Mirrors {@code payments.status} onto the booking that links this payment.
+     *
+     * <p>{@code bookings.payment_status} is a denormalised copy, but
+     * {@code Booking#isApprovedForJoin()} and the live-session join gate read it,
+     * and the bookings list reports it. Payment transitions that happen outside a
+     * booking transition (gateway verify/capture, refund, admin override) must
+     * therefore push the new status onto the booking, otherwise a paid booking
+     * keeps advertising the PENDING default. A payment with no booking (e.g. a
+     * standalone top-up) is a no-op.
+     */
+    private void mirrorPaymentStatusToBooking(Payment payment) {
+        if (payment == null || payment.getId() == null) {
+            return;
+        }
+        bookingRepository.findFirstByPaymentId(payment.getId()).ifPresent(booking -> {
+            booking.setPaymentStatus(payment.getStatus());
+            bookingRepository.save(booking);
+        });
+    }
 
     public PaymentGateway resolveGateway(String gatewaySlug) {
         return gateways.stream()

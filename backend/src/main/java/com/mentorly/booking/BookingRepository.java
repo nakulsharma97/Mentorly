@@ -104,6 +104,14 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
         @Query("SELECT b FROM Booking b WHERE b.id = :id")
         java.util.Optional<Booking> findByIdWithLock(@Param("id") Long id);
 
+        /**
+         * The booking that links the given payment. Used to mirror
+         * {@code payments.status} onto the booking's denormalised
+         * {@code payment_status} column whenever the payment changes outside a
+         * booking transition (gateway verification, admin status update).
+         */
+        java.util.Optional<Booking> findFirstByPaymentId(Long paymentId);
+
         @Lock(LockModeType.PESSIMISTIC_WRITE)
         @Query("SELECT COUNT(b) FROM Booking b WHERE b.session.id = :sessionId AND b.bookingStatus IN :statuses")
         long countActiveBySessionIdWithLock(@Param("sessionId") Long sessionId,
