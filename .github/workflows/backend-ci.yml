@@ -184,7 +184,7 @@ jobs:
       # Requires no secret; uses the public Trivy vulnerability DB.
       - name: Scan image for vulnerabilities
         if: github.event_name == 'push' || github.event_name == 'release'
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.29.0
         with:
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
           severity: HIGH,CRITICAL
