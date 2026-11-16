@@ -52,6 +52,7 @@ New behaviour means a new file with the next free version.
 | Excluding the known failure | `mvn -B verify -Dtest='!BookingLifecycleIntegrationTest#givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes' -Dsurefire.failIfNoSpecifiedTests=false` | **BUILD SUCCESS** — 893 tests, 0 failures, 4 skipped, 14:08 min |
 | After the PART 2 fix (M-01) | `mvn -B verify` | **BUILD SUCCESS** — 894 tests, **0 failures**, 4 skipped, 07:18 min; "All coverage checks have been met", Checkstyle 80 / PMD 455 still report-only |
 | After PART 1 (REL-01, REL-02) | `mvn -B verify` | **BUILD SUCCESS** — **904 tests, 0 failures**, 4 skipped (10 new reliability tests) |
+| After PART 3 (SEC-01) | `mvn -B verify` | **BUILD SUCCESS** — **907 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 still report-only |
 
 The single failure was `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
 — pre-existing, in application code, and **it is why CI was red on `main` before any
@@ -120,7 +121,11 @@ weekly instead.
 
 ## PART 3 — security
 
-_Filled in when PART 3 is executed._
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| SEC-01 | The rate limiter keeps one counter per `path::clientIp` in a `ConcurrentHashMap` and never removes any of them, so the map grows for the life of the process. `/api/v1/search/**` is reachable anonymously, so a flood of distinct source addresses inflates it until the heap is gone — the rate limiter becomes the way to take the API down | **TESTED** — first failing tests: `EndpointRateLimitFilterRetentionTest.expiredClientWindowsAreReclaimed` (`still tracking 5001`) and `theWindowStoreIsBoundedUnderAFloodOfDistinctClients` (`it holds 12000`) | Expired windows (older than the one-minute window) are swept once the map is large, at most once a second so a flood cannot turn every request into an O(n) walk. A hard cap bounds memory if a flood of distinct clients still pushes past it | Sweeping is lazy: memory peaks at the cap (10 000 windows) before it is reclaimed. Above the cap the windows are cleared, so per-client limiting stops applying during such a flood — bounded memory was chosen over unbounded limiting | The counters are per-JVM, so N replicas multiply the effective limit by N. A shared (Redis) store is the real fix and was not attempted |
+| SEC-02 | _Candidate:_ cookie-authenticated state changes without CSRF protection (`csrf().disable()`) | **DISPROVED** (READ): `JwtAuthenticationFilter.isCookieOriginTrusted` only honours the `access_token` cookie when `Origin` (or, for state-changing methods, `Referer`) matches an allowed origin, rejects the `null` origin literal, and demands proof of origin on POST/PUT/PATCH/DELETE. `JwtAuthenticationFilterCookieOriginTest` pins all of it | No change | — | Bearer-token requests are unaffected by design |
+| SEC-03 | _Candidate:_ self-service privilege escalation via `PUT /api/v1/users/me/role` | **DISPROVED** (READ): `UserController.updateRole` rejects `UserRole.ADMIN` outright and clears mentor verification on a downgrade | No change | — | An admin can still change roles through the admin surface, which is intended |
 
 ## PART 4 — performance
 
