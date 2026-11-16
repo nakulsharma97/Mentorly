@@ -354,7 +354,7 @@ class AdminServiceTest {
     @Test
     void refundPaymentRefundsWalletEscrowAndCreditsWallet() {
         payment.setGateway("wallet");
-        when(paymentRepository.findById(100L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(100L)).thenReturn(Optional.of(payment));
         Payment refunded = Payment.builder()
                 .id(100L)
                 .amount(new BigDecimal("100.00"))
@@ -385,7 +385,7 @@ class AdminServiceTest {
         // so the wallet must NOT be credited (prevents a double refund).
         payment.setGateway("razorpay");
         payment.setPaymentId("pay_rzp_123");
-        when(paymentRepository.findById(100L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(100L)).thenReturn(Optional.of(payment));
         Payment refunded = Payment.builder()
                 .id(100L)
                 .amount(new BigDecimal("100.00"))
@@ -411,7 +411,7 @@ class AdminServiceTest {
     @Test
     void refundPaymentRejectsNonEscrowed() {
         payment.setStatus(PaymentStatus.INITIATED);
-        when(paymentRepository.findById(100L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(100L)).thenReturn(Optional.of(payment));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> adminService.refundPayment(admin, 100L, "Test"));
@@ -420,7 +420,7 @@ class AdminServiceTest {
 
     @Test
     void refundPaymentPaymentNotFound() {
-        when(paymentRepository.findById(999L)).thenReturn(Optional.empty());
+        when(paymentRepository.findByIdWithLock(999L)).thenReturn(Optional.empty());
 
         assertThrows(IllegalArgumentException.class,
                 () -> adminService.refundPayment(admin, 999L, "Test"));
@@ -430,7 +430,7 @@ class AdminServiceTest {
 
     @Test
     void releasePaymentReleasesEscrowedPayment() {
-        when(paymentRepository.findById(100L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(100L)).thenReturn(Optional.of(payment));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(auditLogRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -445,7 +445,7 @@ class AdminServiceTest {
     @Test
     void releasePaymentRejectsNonEscrowed() {
         payment.setStatus(PaymentStatus.REFUNDED);
-        when(paymentRepository.findById(100L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(100L)).thenReturn(Optional.of(payment));
 
         assertThrows(IllegalArgumentException.class,
                 () -> adminService.releasePayment(admin, 100L));
@@ -453,7 +453,7 @@ class AdminServiceTest {
 
     @Test
     void releasePaymentCalculatesTenPercentFee() {
-        when(paymentRepository.findById(100L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(100L)).thenReturn(Optional.of(payment));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(auditLogRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 

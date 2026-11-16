@@ -2,6 +2,7 @@ package com.mentorly.session;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mentorly.booking.BookingLifecycleService;
 import com.mentorly.common.ProfileCompletionGuard;
 import com.mentorly.notification.AppNotification;
 import com.mentorly.notification.AppNotificationRepository;
@@ -89,6 +90,9 @@ class SessionVisibilityIntegrationTest {
 
     @Autowired
     private SessionRepository sessionRepository;
+
+    @Autowired
+    private BookingLifecycleService bookingLifecycleService;
 
     @Autowired
     private AppNotificationRepository appNotificationRepository;
@@ -225,6 +229,13 @@ class SessionVisibilityIntegrationTest {
                         .content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/bookings/" + bookingId + "/start").with(user(mentor)).with(csrf()))
+                .andExpect(status().isOk());
+
+        // The session's scheduled end time is in the past, so the lifecycle
+        // scheduler moves the IN_PROGRESS booking into the dual-confirmation
+        // flow. Both parties must then confirm before it becomes COMPLETED.
+        assertThat(bookingLifecycleService.initiateCompletionConfirmations()).isPositive();
+        mockMvc.perform(post("/api/v1/bookings/" + bookingId + "/complete").with(user(learnerA)).with(csrf()))
                 .andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/bookings/" + bookingId + "/complete").with(user(mentor)).with(csrf()))
                 .andExpect(status().isOk());
