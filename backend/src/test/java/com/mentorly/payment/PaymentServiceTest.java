@@ -86,6 +86,7 @@ class PaymentServiceTest {
         session.setId(10L);
         session.setMentor(mentor);
         session.setTitle("Test Session");
+        session.setPriceAmount(new BigDecimal("100.00"));
 
         booking = new Booking();
         booking.setId(100L);
@@ -129,7 +130,7 @@ class PaymentServiceTest {
 
     @Test
     void createPaymentOrderRejectsNonPositiveAmount() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
                         BigDecimal.ZERO, "stripe"));
@@ -138,7 +139,7 @@ class PaymentServiceTest {
 
     @Test
     void createPaymentOrderRejectsNegativeAmount() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
                         new BigDecimal("-50.00"), "stripe"));
@@ -155,7 +156,7 @@ class PaymentServiceTest {
 
     @Test
     void createPaymentOrderAllowsAdminRole() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(
                 anyLong(), anyString(), anyString())).thenReturn(Optional.empty());
@@ -170,7 +171,7 @@ class PaymentServiceTest {
 
     @Test
     void createPaymentOrderRejectsBookingNotFound() {
-        when(bookingRepository.findById(999L)).thenReturn(Optional.empty());
+        when(bookingRepository.findByIdWithLock(999L)).thenReturn(Optional.empty());
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 999L,
@@ -184,7 +185,7 @@ class PaymentServiceTest {
         otherLearner.setId(99L);
         otherLearner.setRole(UserRole.LEARNER);
 
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> paymentService.createPaymentOrder(otherLearner, IDEM_KEY, 100L,
@@ -194,7 +195,7 @@ class PaymentServiceTest {
 
     @Test
     void createPaymentOrderSuccess() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(
                 anyLong(), anyString(), anyString())).thenReturn(Optional.empty());
@@ -210,6 +211,126 @@ class PaymentServiceTest {
 
         verify(bookingRepository).save(argThat(b -> b.getPayment() != null));
         verify(notificationService, times(2)).notifyUser(anyLong(), anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void createPaymentOrderRejectsAmountThatDoesNotMatchTheSessionPrice() {
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                        new BigDecimal("1.00"), "stripe"));
+
+        assertEquals("Payment amount does not match the session price", ex.getMessage());
+        verify(stripeGateway, never()).createOrder(anyString(), any(), anyString());
+    }
+
+    @Test
+    void createPaymentOrderAcceptsTheSamePriceWithADifferentScale() {
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(
+                anyLong(), anyString(), anyString())).thenReturn(Optional.empty());
+
+        Payment result = paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                new BigDecimal("100"), "stripe");
+
+        assertEquals(0, result.getAmount().compareTo(new BigDecimal("100.00")));
+    }
+
+    @Test
+    void createPaymentOrderRejectsASessionWithoutPrice() {
+        session.setPriceAmount(null);
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                        new BigDecimal("100.00"), "stripe"));
+
+        assertEquals("This session has no price to pay for", ex.getMessage());
+    }
+
+    @Test
+    void createPaymentOrderRejectsASessionWithZeroPrice() {
+        session.setPriceAmount(BigDecimal.ZERO);
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                        new BigDecimal("100.00"), "stripe"));
+
+        assertEquals("This session has no price to pay for", ex.getMessage());
+    }
+
+    @Test
+    void createPaymentOrderRejectsEscrowedPayment() {
+        assertRejectsSettledPayment(PaymentStatus.ESCROWED);
+    }
+
+    @Test
+    void createPaymentOrderRejectsReleasedPayment() {
+        assertRejectsSettledPayment(PaymentStatus.RELEASED);
+    }
+
+    @Test
+    void createPaymentOrderRejectsCompletedPayment() {
+        assertRejectsSettledPayment(PaymentStatus.COMPLETED);
+    }
+
+    @Test
+    void createPaymentOrderAllowsNewAttemptAfterInitiatedPayment() {
+        assertAllowsUnsettledPayment(PaymentStatus.INITIATED);
+    }
+
+    @Test
+    void createPaymentOrderAllowsNewAttemptAfterFailedPayment() {
+        assertAllowsUnsettledPayment(PaymentStatus.FAILED);
+    }
+
+    @Test
+    void createPaymentOrderAllowsNewAttemptAfterRefundedPayment() {
+        assertAllowsUnsettledPayment(PaymentStatus.REFUNDED);
+    }
+
+    @Test
+    void createPaymentOrderDoesNotRetryAfterTheGatewaySucceeded() {
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(
+                anyLong(), anyString(), anyString())).thenReturn(Optional.empty());
+        when(paymentRepository.save(any())).thenThrow(new RuntimeException("database unavailable"));
+
+        assertThrows(RuntimeException.class,
+                () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                        new BigDecimal("100.00"), "stripe"));
+
+        verify(stripeGateway, times(1)).createOrder(anyString(), any(), anyString());
+    }
+
+    private void assertRejectsSettledPayment(PaymentStatus status) {
+        booking.setPayment(Payment.builder().id(2000L).status(status).build());
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                        new BigDecimal("100.00"), "stripe"));
+
+        assertEquals("This booking has already been paid", ex.getMessage());
+        verify(stripeGateway, never()).createOrder(anyString(), any(), anyString());
+    }
+
+    private void assertAllowsUnsettledPayment(PaymentStatus status) {
+        booking.setPayment(Payment.builder().id(2000L).status(status).build());
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(
+                anyLong(), anyString(), anyString())).thenReturn(Optional.empty());
+
+        Payment result = paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                new BigDecimal("100.00"), "stripe");
+
+        assertNotNull(result);
+        assertEquals(PaymentStatus.INITIATED, result.getStatus());
+        verify(stripeGateway, times(1)).createOrder(anyString(), any(), anyString());
     }
 
     @Test
@@ -243,7 +364,7 @@ class PaymentServiceTest {
 
     @Test
     void createPaymentOrderRejectsUnsupportedGateway() {
-        when(bookingRepository.findById(100L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
                         new BigDecimal("100.00"), "bitcoin"));

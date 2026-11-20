@@ -44,13 +44,19 @@ public class PaymentService {
     private final MeterRegistry meterRegistry;
     private final List<PaymentGateway> gateways;
 
+    /** Attempts for the gateway call only; the order reference is reused between them. */
+    private static final int GATEWAY_MAX_ATTEMPTS = 3;
+    private static final long GATEWAY_RETRY_DELAY_MILLIS = 100L;
+
     /**
      * Create a payment order/intent using the specified gateway.
-     * Retries up to 3 times with exponential backoff if the gateway call fails
-     * (e.g. network timeout, temporary gateway outage).
+     *
+     * <p>Retries are scoped to the gateway call itself (see {@link #createGatewayOrder}): the
+     * order reference is generated before that call, so every attempt reuses it and a retry
+     * cannot leave a second orphaned order behind. Failures after the gateway has answered
+     * (persistence, notifications) are never retried, because retrying them would create a
+     * new gateway order for an intent that may already exist.
      */
-    @Retryable(retryFor = Exception.class, noRetryFor = { IllegalArgumentException.class,
-            IllegalStateException.class }, backoff = @Backoff(delay = 1000, multiplier = 2.0, maxDelay = 10000))
     @Transactional
     public Payment createPaymentOrder(User currentUser, String idempotencyKey, Long bookingId,
             BigDecimal amount, String gatewaySlug) {
@@ -69,7 +75,8 @@ public class PaymentService {
             return existingKey.getPayment();
         }
 
-        Booking booking = bookingRepository.findById(bookingId)
+        // Locked read: two concurrent intents for one booking must not both link a payment.
+        Booking booking = bookingRepository.findByIdWithLock(bookingId)
                 .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
 
         if (!currentUser.getRole().equals(UserRole.ADMIN)
@@ -81,11 +88,27 @@ public class PaymentService {
             throw new IllegalArgumentException("Amount must be greater than zero");
         }
 
+        // The session price is authoritative; the client-supplied amount is only a claim.
+        BigDecimal sessionPrice = booking.getSession().getPriceAmount();
+        if (sessionPrice == null || sessionPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("This session has no price to pay for");
+        }
+        if (amount.compareTo(sessionPrice) != 0) {
+            throw new IllegalArgumentException("Payment amount does not match the session price");
+        }
+
+        // A settled payment must never be replaced by a new intent. INITIATED, FAILED and
+        // REFUNDED attempts may be superseded by a fresh one.
+        Payment linkedPayment = booking.getPayment();
+        if (linkedPayment != null && isSettled(linkedPayment.getStatus())) {
+            throw new IllegalArgumentException("This booking has already been paid");
+        }
+
         PaymentGateway gateway = resolveGateway(gatewaySlug);
         String orderId = "ORDER_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 
         // Call the gateway to create an order
-        Map<String, Object> gatewayResponse = gateway.createOrder(orderId, amount, "INR");
+        Map<String, Object> gatewayResponse = createGatewayOrder(gateway, orderId, amount, gatewaySlug);
 
         // Build and save the payment
         Payment payment = Payment.builder()
@@ -126,6 +149,43 @@ public class PaymentService {
                 saved.getId(), orderId, gatewaySlug, amount);
 
         return saved;
+    }
+
+    /**
+     * Calls the gateway, retrying only this call. The order reference is created once by the
+     * caller, so a retry reuses the same reference instead of orphaning a new order, and the
+     * failure is re-thrown once the attempts are exhausted.
+     */
+    private Map<String, Object> createGatewayOrder(PaymentGateway gateway, String orderId,
+            BigDecimal amount, String gatewaySlug) {
+        RuntimeException lastFailure = null;
+        for (int attempt = 1; attempt <= GATEWAY_MAX_ATTEMPTS; attempt++) {
+            try {
+                return gateway.createOrder(orderId, amount, "INR");
+            } catch (RuntimeException ex) {
+                lastFailure = ex;
+                LOG.warn("Gateway order creation failed (attempt {}/{}): gateway={}, orderId={}",
+                        attempt, GATEWAY_MAX_ATTEMPTS, gatewaySlug, orderId, ex);
+                if (attempt < GATEWAY_MAX_ATTEMPTS) {
+                    sleepBeforeRetry(attempt);
+                }
+            }
+        }
+        throw lastFailure;
+    }
+
+    private void sleepBeforeRetry(int attempt) {
+        try {
+            Thread.sleep((long) GATEWAY_RETRY_DELAY_MILLIS * attempt);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while retrying the gateway call", e);
+        }
+    }
+
+    private static boolean isSettled(PaymentStatus status) {
+        return status == PaymentStatus.ESCROWED || status == PaymentStatus.RELEASED
+                || status == PaymentStatus.COMPLETED;
     }
 
     /**
