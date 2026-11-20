@@ -375,6 +375,9 @@ fails with a clear message when the build produced no digest. The scan stays
 5. `deploy.yml` (if run) prints the same lowercase path in its summary, Slack
    field and email body.
 
+The weekly `security-scan.yml` scan carried the same wrong input key and is fixed the same way
+(`image-ref:` + `scan-type: image` + `scanners: vuln`); that job could not have scanned anything before.
+
 **Status of this fix.** Validated with actionlint 1.7.7 (0 findings across all 5
 workflows) and by running the step's shell with the real values; the workflow
 itself was **not executed**. GHCR package visibility, Trivy database download

@@ -9,6 +9,38 @@ No row in this document is allowed to claim more than its evidence supports.
 
 ---
 
+## Integration onto `main`
+
+`main` had already absorbed the part1–part5 work (reliability, money, security, performance, maintainability), but
+the Phase 1 money fixes and the CI image-name fix were still sitting on side branches. On top of `main` @ `280ebd6`:
+
+- merged `phase1-money` (P1 session-price trust, P2 locked read + settled-payment guard, P3 constant-time
+  signature comparison, P4 inline gateway retry, the MySQL concurrency suites, the Stripe idempotency key) — no
+  conflicts;
+- merged `ci-fix-image-name` (lowercase registry reference computed once per job, `image-ref` instead of the
+  unknown `image` input, non-blocking report-only scan, digest guard, lowercase display strings) — no conflicts;
+- fixed the same wrong Trivy input in `security-scan.yml` (the weekly backend image scan used `image:`, which
+  `trivy-action@v0.29.0` does not define, so that job could never have scanned anything).
+
+### Verification on the merged tree
+
+| Suite | Result |
+|---|---|
+| `mvn -B verify` | BUILD SUCCESS — 919 tests, 0 failures, 4 skipped, coverage gate met |
+| `mvn -B verify -Pmysql-tests -Djacoco.skip=true` (local MySQL 8.0) | BUILD SUCCESS — 19 tests, 0 failures |
+| `actionlint 1.7.7` over all 5 workflows | 0 findings |
+| frontend `npm run lint` / `npm test` / `npm run build` | lint exit 0, **47/47 test files**, build OK (4.29 s) |
+
+### What is deliberately still open
+
+- **Six `.broken` test files** remain, untracked and gitignored (deleting one is unrecoverable from git):
+  `RefreshTokenSessionCleanupServiceTest`, `BookingControllerServiceTest`, `BookingPaymentWalletE2ETest`,
+  `PaymentControllerServiceTest`, `BookingChatWebSocketHandlerTest`, `DirectChatWebSocketHandlerTest`. All six are
+  `com.skillswap.*` snapshots from before the package rename. Not deleted (that needs an explicit decision).
+- **`MessageAppNewChat.test.jsx`** stays a known flaky test (fails only under full-suite load).
+- **Live-gateway, GHCR and GitHub Actions behaviour** cannot be verified on this machine: no Docker, no Razorpay or
+  Stripe keys, and workflows cannot be executed locally.
+
 ## Phase 0 — baseline and re-check (no behaviour changes)
 
 Branch `phase0-baseline`. No production or test code was modified in this phase.
