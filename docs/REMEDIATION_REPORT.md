@@ -69,6 +69,33 @@ already proven works for the three tagged classes: 7 tests passed locally).
 | `clearGetCache` on auth change | `frontend/src/api/clientDedupe.test.js` | **Yes** |
 | `cache.js` removed | no file at `frontend/src/services/cache.js`, and no import of it anywhere in `src` | n/a — confirmed absent |
 
+## Phase 1 — money fixes (P1, P2, P3, P4)
+
+Branch `phase1-money`, five commits, nothing merged or pushed.
+
+| ID | Problem | Evidence | Failing first | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|---|
+| P1 | `createPaymentOrder` trusted the client amount | **TESTED** | `PaymentServiceTest.createPaymentOrderRejectsAmountThatDoesNotMatchTheSessionPrice` — on the pre-fix service the proof test `amountBelowTheSessionPriceIsRejected` failed (2 failures against HEAD, 0 after) | Reads `session.getPriceAmount()`, rejects a null/zero price and any amount that does not `compareTo` equal | The client's amount is now only a claim; a stale session price in the UI turns into a clear 400 instead of a wrong charge | none |
+| P2 | Unlocked load; a second intent could replace an ESCROWED link | **TESTED** | `PaymentServiceTest.createPaymentOrderRejectsEscrowedPayment` (+ RELEASED, COMPLETED) and `createPaymentOrderAllowsNewAttemptAfterInitiatedPayment` (+ FAILED, REFUNDED) | `findByIdWithLock`, then reject when the linked payment is ESCROWED/RELEASED/COMPLETED | Locking adds a row lock on the intent path; INITIATED/FAILED/REFUNDED remain replaceable, as before | The two-thread MySQL test is not written yet (see below) |
+| P3 | Signature compared with `String.equals` | **TESTED** | `SecretComparisonTest` (5 cases: equal, same-length differ, different length, null either side, case) | `SecretComparison.constantTimeEquals` via `MessageDigest.isEqual`, used at `RazorpayAdapter:170`, `RazorpayAdapter:268`, `payout/RazorpayRouteService:552` | Constant-time on equal-length input; length is still observable, which every HMAC comparison shares | Other `equals` hits in the same files are placeholder-key checks (`DEFAULT_SECRET_PLACEHOLDER.equals(...)`), not signature material — left alone |
+| P4 | `@Retryable(retryFor = Exception.class)` retried after the gateway had answered | **TESTED** | `PaymentServiceTest.createPaymentOrderDoesNotRetryAfterTheGatewaySucceeded` (fails on HEAD: 3 orders, passes after: 1) | Removed the method-level `@Retryable`; the gateway call is retried up to 3 times and every attempt reuses the same `orderId`, so a retry cannot orphan a second order | Loses the framework's exponential backoff for this method; the inline retry is fixed-delay (100 ms × attempt) and only 3 attempts | A gateway that ignores the re-used order reference could still create two orders; neither adapter does that, which is **READ**, not tested against the live API |
+
+Default-build guard for the booking row lock (Gap 1): `BookingLifecycleLockingTest` (8 methods) passes with
+`findByIdWithLock` and **fails 8/8** when `loadBookingWithLock` is reverted to `findById` — both runs quoted in the
+session log.
+
+CI: `backend-ci.yml` gains a `Run MySQL-only tests` step (`mvn -B verify -Pmysql-tests -Djacoco.skip=true`) using
+the same `mysql:8.4` service and credentials. **UNVERIFIED** — the workflow has not been executed here; only its
+YAML and the profile it selects were checked.
+
+Frontend callers of `POST /api/v1/payments/intent`: all four send the session price —
+`BookingFlowPage.jsx:181` and `:264` (`session.priceAmount`), `LearnerSessionsPage.jsx:1197`
+(`booking.session.priceAmount`), `RequestPaymentModal.jsx:54` (`sessions/{id}.priceAmount`). No mismatch found, so no
+product question was raised.
+
+**Open in Phase 1:** the two MySQL concurrency tests (P2 two simultaneous intents, and the two-simultaneous-confirms
+case for the booking lock) are not written yet. They are the only part of this phase without a test behind it.
+
 ### Other baseline observations (for later phases, nothing changed)
 
 - **7 dead test files** exist with a `.broken` suffix, so they are never compiled:
