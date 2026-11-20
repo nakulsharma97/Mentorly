@@ -93,9 +93,14 @@ jobs:
             backend
 
       - name: Scan image for vulnerabilities
+        # trivy-action v0.29.0 defines `image-ref` (with `scan-type: image`), not
+        # `image`; with the wrong key the step had no target and failed before
+        # scanning anything.
         uses: aquasecurity/trivy-action@v0.29.0
         with:
-          image: mentorly-api:security-scan
+          image-ref: mentorly-api:security-scan
+          scan-type: image
+          scanners: vuln
           severity: HIGH,CRITICAL
           exit-code: 0
           format: table
