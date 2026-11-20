@@ -87,6 +87,25 @@ jobs:
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: "6379"
 
+      # The @Tag("mysql") classes are excluded from the step above (pom.xml sets
+      # <excludedGroups>mysql</excludedGroups>). They need the real MySQL service because
+      # they use row locks, MATCH ... AGAINST and the Flyway-migrated schema, none of which
+      # H2 can execute. Same service, same credentials, only the tag selection differs.
+      # Coverage is skipped here: this step runs three classes, so the JaCoCo line threshold
+      # (40%) is measured by the full run above, not by this selection.
+      - name: Run MySQL-only tests
+        run: mvn -B verify -Pmysql-tests -Djacoco.skip=true
+        env:
+          TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/skill_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: testpass123
+          SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:3306/skill_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          SPRING_DATASOURCE_USERNAME: root
+          SPRING_DATASOURCE_PASSWORD: testpass123
+          APP_REDIS_ENABLED: "true"
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: "6379"
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
