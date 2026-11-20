@@ -35,7 +35,8 @@ on:
 env:
   # Image registry — must match backend-ci.yml
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}-backend
+  # The image name is only printed here; it is computed lowercase per job so the
+  # text matches the path backend-ci actually pushed to.
   # ── Notification colors ────────────────────────────────
   SLACK_COLOR_SUCCESS: "good"
   SLACK_COLOR_FAILURE: "danger"
@@ -60,6 +61,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # github.repository is "nakulsharma97/Mentorly" (mixed case); registry
+      # references must be lowercase. Same computation as backend-ci.yml.
+      - name: Compute lowercase image name
+        id: image
+        env:
+          REGISTRY: ${{ env.REGISTRY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          echo "name=$(echo "${REGISTRY}/${GITHUB_REPOSITORY}-backend" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       # ── Determine image tag ──────────────────────────────
       - name: Determine image tag
@@ -237,7 +248,7 @@ jobs:
           port: ${{ steps.target.outputs.port }}
           script: |
             set -e
-            echo "=== Deploying ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} ==="
+            echo "=== Deploying ${{ steps.image.outputs.name }}:${{ env.IMAGE_TAG }} ==="
             echo ""
 
             # Run the deploy script from the project directory
@@ -392,7 +403,7 @@ jobs:
         run: |
           ENV_NAME="${{ steps.target.outputs.env_name }}"
           MODE="${{ steps.target.outputs.mode }}"
-          IMG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.tag }}"
+          IMG="${{ steps.image.outputs.name }}:${{ steps.tag.outputs.tag }}"
           HOST="${{ steps.target.outputs.host }}"
           echo "env_name=${ENV_NAME}" >> "$GITHUB_OUTPUT"
           echo "image=${IMG}" >> "$GITHUB_OUTPUT"
@@ -421,6 +432,16 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      # Display text only, but it must match the lowercase path the image was
+      # pushed to, so the same rule as backend-ci.yml applies.
+      - name: Compute lowercase image name
+        id: image
+        env:
+          REGISTRY: ${{ env.REGISTRY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          echo "name=$(echo "${REGISTRY}/${GITHUB_REPOSITORY}-backend" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       # The secrets context is not allowed in `if:` expressions, so resolve the
       # optional notification secrets through a probe step and gate the Slack
       # and email steps on its outputs instead. Missing secrets only skip the
@@ -480,7 +501,7 @@ jobs:
                 "title_link": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
                 "fields": [
                   {"title": "Environment", "value": "${{ needs.deploy.outputs.env_name || 'production' }}", "short": true},
-                  {"title": "Image", "value": "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.deploy.outputs.tag || 'latest' }}", "short": true},
+                  {"title": "Image", "value": "${{ steps.image.outputs.name }}:${{ needs.deploy.outputs.tag || 'latest' }}", "short": true},
                   {"title": "Trigger", "value": "${{ github.event_name }}", "short": true}
                 ],
                 "footer": "Mentorly Deploy",
@@ -502,7 +523,7 @@ jobs:
           from: ${{ secrets.MAIL_FROM || 'Mentorly Deploy <deploy@mentorly.app>' }}
           body: |
             Environment:  ${{ needs.deploy.outputs.env_name || 'production' }}
-            Image:        ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.deploy.outputs.tag || 'latest' }}
+            Image:        ${{ steps.image.outputs.name }}:${{ needs.deploy.outputs.tag || 'latest' }}
             Status:       ${{ steps.status.outputs.title }}
             Details:      ${{ steps.status.outputs.detail }}
             Trigger:      ${{ github.event_name }}
