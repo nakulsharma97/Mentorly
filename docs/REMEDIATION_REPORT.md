@@ -93,8 +93,68 @@ Frontend callers of `POST /api/v1/payments/intent`: all four send the session pr
 (`booking.session.priceAmount`), `RequestPaymentModal.jsx:54` (`sessions/{id}.priceAmount`). No mismatch found, so no
 product question was raised.
 
-**Open in Phase 1:** the two MySQL concurrency tests (P2 two simultaneous intents, and the two-simultaneous-confirms
-case for the booking lock) are not written yet. They are the only part of this phase without a test behind it.
+### Phase 1 follow-up — MySQL concurrency tests (written and run)
+
+The fixtures of `BookingConcurrencyTest` were extracted unchanged into `BookingConcurrencyTestSupport`; the H2 class
+is now a thin subclass with the same properties and tag (4/4 still green), and `BookingConcurrencyMySqlTest` runs the
+same races against MySQL 8.0 with 3 rounds instead of 8 and explicit row cleanup.
+
+| Test | Local MySQL 8.0 | Lock reverted to `findById` |
+|---|---|---|
+| `simultaneousLearnerAndMentorConfirmation_recordsBothAndPaysOnce` | PASS | **FAIL** (round 0: booking not COMPLETED) |
+| `simultaneousAccepts_debitTheWalletExactlyOnce` | PASS | still PASS — **DISPROVED**: the single debit is guaranteed by the escrow/payment status check, not by the booking lock |
+| `simultaneousEscrowRelease_paysMentorExactlyOnce` | PASS | still PASS — same reason (payment row lock) |
+| `simultaneousCancelAndAccept_leaveOneConsistentOutcome` | PASS | still PASS |
+| `PaymentIntentConcurrencyMySqlTest.simultaneousIntentsCannotReplaceAnEscrowedPayment` | PASS (both intents rejected, one payment row, link unchanged) | still PASS — **DISPROVED**: the settled-status guard does the work, not the lock |
+
+Whole tagged selection locally: **19 tests, 0 failures** (4 booking races, 5 payment-intent runs incl. the four
+inherited races, 1 schema validation, 6 price range, 3 query count).
+
+The two DISPROVED rows matter: only the confirmation race proves the booking lock on MySQL. The other two scenarios
+are protected by row-level payment checks, so the lock there is defence in depth rather than the load-bearing fix.
+
+### P4 follow-up — idempotency keys
+
+`StripeAdapter` used the static `PaymentIntent.create(params)` with **no** idempotency key, so a retry after a lost
+response could create a second remote intent. It now passes `RequestOptions` with the internal order reference as the
+key (`StripeAdapter.idempotencyOptions`). TESTED in `StripeAdapterTest.createOrderBuildsCorrectPaymentIntentRequestShape`
+(the request options carry the key) and in
+`PaymentServiceTest.gatewayRetriesReuseTheSameOrderReference` (3 attempts, 1 distinct order
+reference). What Stripe does server-side with that key is **UNVERIFIED** — no live keys here.
+
+`RazorpayAdapter` uses `razorpayClient.orders.create(JSONObject)`; razorpay-java 1.4.10 exposes no idempotency-key
+parameter on that call, and Razorpay's idempotency is an HTTP header. **UNVERIFIED** whether the SDK sends one.
+
+### P4 follow-up — lock hold time
+
+`createPaymentOrder` now holds the booking row lock across up to three gateway attempts with 100/200 ms sleeps.
+Stripe's documented defaults are 30 s connect / 80 s read (**READ**, not measured here), so the worst case is
+3 × 110 s + 0.3 s ≈ **330 s** of lock hold with one pool connection each. `render.yaml` sets
+`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5`, so five concurrent intents on one booking can occupy the whole pool
+for minutes. Razorpay's client timeouts are configurable only through its own HTTP client and are **UNVERIFIED**.
+Recommendation to be agreed: move the gateway call outside the transaction (create the order, then open a short
+transaction to re-check and link) rather than shortening timeouts.
+
+### Dead `.broken` test files
+
+`*.broken` is listed in `.gitignore`, so these files are **untracked and invisible to git**: deleting one is
+unrecoverable from history. That is why the earlier "remove dead .broken test files" commit could not exist. Six
+remain; all six are pre-rename snapshots whose packages are still `com.skillswap.*`, which no longer exists (the
+project package is `com.mentorly`), so none of them compiles today:
+`RefreshTokenSessionCleanupServiceTest`, `BookingControllerServiceTest`, `BookingPaymentWalletE2ETest`,
+`PaymentControllerServiceTest`, `BookingChatWebSocketHandlerTest`, `DirectChatWebSocketHandlerTest`.
+
+The two chat handler tests go away with the P9 cleanup. Of the other four, `BookingControllerServiceTest` targets
+`BookingControllerService`, which no longer exists (superseded by `BookingLifecycleService`), so it is not worth
+restoring; the remaining three duplicate behaviour that current tests already cover
+(`PaymentControllerIntegrationTest`, `RefreshTokenRotationIntegrationTest`/`AuthServiceTest`, and the booking
+integration tests), so none is worth restoring as-is.
+
+### Known flaky test
+
+`frontend/src/modules/messages/MessageAppNewChat.test.jsx` failed once in the full 47-file run during Phase 1
+("selecting a user creates the conversation … even when the follow-up list refresh is stale", 38 s, `AggregateError`)
+and passes **5/5** when run alone (and 47/47 in the final full run). Baseline was 47/47. It is load/timing sensitive, not fixed in this phase.
 
 ### Other baseline observations (for later phases, nothing changed)
 
