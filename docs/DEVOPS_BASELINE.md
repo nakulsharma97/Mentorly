@@ -168,7 +168,7 @@ are mechanical and could be auto-fixed once, dropping the baseline substantially
 |---|---|---|
 | 4. Quality gates | Checkstyle 3.6.0 (Checkstyle 10.26.1) + PMD 3.28.0 bound to `verify`, report-only (80 / 455 violations recorded, nothing mass-fixed). `dependency-check` deliberately left unbound; new `security-scan.yml` runs it weekly + on demand with the NVD cache and the `NVD_API_KEY` secret, plus `npm audit --omit=dev`. | `47c0dd7` |
 | 5. Frontend CI gates | Coverage thresholds in `vite.config.js` (59/47/52/62) and CI switched from `npm test` to `npm run test:coverage` so the ratchet actually gates. Verified: exit 0 at 59.41 / 47.61 / 52.39 / 62.50 %. Nightly e2e proposal written below — not implemented (needs secrets). | `5823f7a`, `6b431bb` |
-| 6. Image supply-chain | `aquasecurity/trivy-action@0.29.0` scan after the backend image push (HIGH/CRITICAL, report-only, `exit-code: 0`), report uploaded as an artifact; `provenance: true` + `sbom: true` on `docker/build-push-action@v6`; the same scan runs weekly in `security-scan.yml`. | `5823f7a` |
+| 6. Image supply-chain | `aquasecurity/trivy-action@v0.29.0` scan after the backend image push (HIGH/CRITICAL, report-only, `exit-code: 0`), report uploaded as an artifact; `provenance: true` + `sbom: true` on `docker/build-push-action@v6`; the same scan runs weekly in `security-scan.yml`. | `5823f7a` |
 | 7. docker-compose hardening | All host ports bound to `127.0.0.1` only (MySQL 3306, backend 8080, frontend 5174/443); `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `JWT_SECRET` required via `${VAR:?}` in both services; backend `healthcheck` on `/actuator/health`; MySQL 8.4 auth-plugin note documented. | `5823f7a` |
 
 ## Item 8: Deploy pipeline analysis (read, report, small fixes only)
@@ -311,12 +311,12 @@ and diffs against `github.event.pull_request.base.sha`.
 ## Recommended, not implemented
 
 - **Pin GitHub Actions to commit SHAs.** The workflows use version tags
-  (`actions/checkout@v4.4.0`, `aquasecurity/trivy-action@0.29.0`, …). Tags are
+  (`actions/checkout@v4.4.0`, `aquasecurity/trivy-action@v0.29.0`, …). Tags are
   movable; SHA pins are not. Recommended as a follow-up, not done here because it
   changes every workflow file at once.
 - **Nightly Playwright e2e.** Proposal: a `schedule` workflow (e.g. 02:00 UTC)
   that launches MySQL 8.4 + the backend (`docker compose up -d mysql backend` or
-  the GHCR image `ghcr.io/<owner>/mentorly-api:<sha>`), waits on `/actuator/health`,
+  the GHCR image `ghcr.io/<owner>/mentorly-backend:<sha>`), waits on `/actuator/health`,
   then runs `npx playwright test e2e/booking-flow.spec.js e2e/booking-retry.spec.js`
   with `PLAYWRIGHT_BACKEND_URL` and the seeded test users from
   `V9__insert_test_users.sql`. Needs secrets `PLAYWRIGHT_BACKEND_URL`,
@@ -324,6 +324,61 @@ and diffs against `github.event.pull_request.base.sha`.
   **not implemented**.
 - **Checkstyle/PMD enforcement.** Options A (ratchet), B (baseline suppressions),
   C (keep report-only) are laid out above; the build still does not fail.
+
+## CI fix: Trivy scanned a mixed-case image reference
+
+**Symptom.** The `Build & Push Docker Image` job failed in "Scan image for
+vulnerabilities":
+
+```
+FATAL failed to parse the image name: could not parse reference:
+ghcr.io/nakulsharma97/Mentorly-backend@sha256:d4686e2b4b80bc4f8ce8e9a78bad85b32d357adc01017246b7b2d84a42130644
+```
+
+**Cause.** `IMAGE_NAME` was `${{ github.repository }}-backend`, and
+`github.repository` keeps the repository's own case (`nakulsharma97/Mentorly`).
+`docker/metadata-action` lowercases the image name itself, so the push has
+always landed on `ghcr.io/nakulsharma97/mentorly-backend`, but Trivy normalises
+nothing and was handed the uppercase form, which is not a valid OCI reference
+(repository components must match `^[a-z0-9]+([._-][a-z0-9]+)*(/…)*$`).
+`exit-code: 0` only covers findings, so the fatal parse error failed the job.
+
+**Fix (`ci-fix-image-name`).** Each job that needs the name computes it once in
+a `Compute lowercase image name` step (`id: image`):
+
+```yaml
+run: echo "name=$(echo "${REGISTRY}/${GITHUB_REPOSITORY}-backend" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+```
+
+Every reference in `backend-ci.yml` (metadata-action `images:`, the digest log,
+the Trivy ref) and the display strings in `deploy.yml` (deploy echo, summary,
+Slack, email) use `steps.image.outputs.name`. **Tags and the pushed path are
+unchanged** — the image is `ghcr.io/nakulsharma97/mentorly-backend`, all
+lowercase. While fixing it, the scan step also moved to the input this action
+version actually defines (`image-ref:` with `scan-type: image`; `image:` is
+silently ignored by v0.29.0), gained `scanners: vuln`, `continue-on-error: true`
+and an `if-no-files-found: ignore` upload, and a new `Verify image digest` step
+fails with a clear message when the build produced no digest. The scan stays
+**report-only**: turning it into a gate means `exit-code: 1` plus removing
+`continue-on-error`.
+
+**How to verify (needs a real run — not possible locally).**
+
+1. Push/merge to `main` so `backend-ci` runs.
+2. Open the `Build & Push Docker Image` job → step `Compute lowercase image name`
+   must print `name=ghcr.io/nakulsharma97/mentorly-backend`.
+3. Step `Scan image for vulnerabilities` must log
+   `Scanning ghcr.io/nakulsharma97/mentorly-backend@sha256:…` and finish; the job
+   stays green even if the scan itself errors.
+4. Download the `trivy-scan-report` artifact (7-day retention) and confirm it
+   lists HIGH/CRITICAL findings for the backend image.
+5. `deploy.yml` (if run) prints the same lowercase path in its summary, Slack
+   field and email body.
+
+**Status of this fix.** Validated with actionlint 1.7.7 (0 findings across all 5
+workflows) and by running the step's shell with the real values; the workflow
+itself was **not executed**. GHCR package visibility, Trivy database download
+rate limits and the actual scan output remain unverified.
 
 ## Open decisions for the maintainer
 
