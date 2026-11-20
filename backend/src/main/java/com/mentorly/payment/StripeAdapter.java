@@ -96,8 +96,10 @@ public class StripeAdapter implements PaymentGateway {
                                     .build())
                     .build();
 
-            // Real API call — creates an actual PaymentIntent on Stripe.
-            PaymentIntent intent = PaymentIntent.create(params);
+            // Real API call — creates an actual PaymentIntent on Stripe. The idempotency key
+            // makes a retry after a lost response return the original intent instead of
+            // creating a second one.
+            PaymentIntent intent = PaymentIntent.create(params, idempotencyOptions(orderId));
 
             Map<String, Object> response = new HashMap<>();
             response.put("id", intent.getId());
@@ -118,6 +120,14 @@ public class StripeAdapter implements PaymentGateway {
             throw new IllegalStateException(
                     "Stripe payment intent creation failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Request options that make the create call idempotent for one internal order reference.
+     * Stripe deduplicates on this key, so retrying the same order cannot mint a second intent.
+     */
+    static com.stripe.net.RequestOptions idempotencyOptions(String orderId) {
+        return com.stripe.net.RequestOptions.builder().setIdempotencyKey(orderId).build();
     }
 
     @Override

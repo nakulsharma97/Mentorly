@@ -293,6 +293,32 @@ class PaymentServiceTest {
     }
 
     @Test
+    void gatewayRetriesReuseTheSameOrderReference() {
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(
+                anyLong(), anyString(), anyString())).thenReturn(Optional.empty());
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        java.util.List<String> orderIds = new java.util.ArrayList<>();
+        when(stripeGateway.createOrder(anyString(), any(), anyString())).thenAnswer(inv -> {
+            orderIds.add(inv.getArgument(0));
+            if (orderIds.size() < 3) {
+                throw new IllegalStateException("gateway timeout");
+            }
+            return java.util.Map.of("id", "pi_after_retry");
+        });
+
+        Payment result = paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                new BigDecimal("100.00"), "stripe");
+
+        assertEquals(3, orderIds.size(), "the gateway call should be attempted three times");
+        assertEquals(1, new java.util.HashSet<>(orderIds).size(),
+                "every attempt must reuse one order reference, so Stripe deduplicates the retry");
+        assertNotNull(result);
+        assertEquals("pi_after_retry", result.getGatewayOrderId());
+    }
+
+    @Test
     void createPaymentOrderDoesNotRetryAfterTheGatewaySucceeded() {
         when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
         when(idempotencyKeyRepository.findByUserIdAndEndpointAndIdempotencyKey(

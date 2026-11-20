@@ -8,6 +8,7 @@ import com.google.gson.JsonSyntaxException;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.model.PaymentIntent;
 import com.stripe.model.Refund;
+import com.stripe.net.RequestOptions;
 import com.stripe.net.Webhook;
 import com.stripe.param.PaymentIntentCreateParams;
 import com.stripe.param.RefundCreateParams;
@@ -65,9 +66,11 @@ class StripeAdapterTest {
 
         ArgumentCaptor<PaymentIntentCreateParams> captor =
                 ArgumentCaptor.forClass(PaymentIntentCreateParams.class);
+        ArgumentCaptor<RequestOptions> optionsCaptor = ArgumentCaptor.forClass(RequestOptions.class);
 
         try (MockedStatic<PaymentIntent> mocked = mockStatic(PaymentIntent.class)) {
-            mocked.when(() -> PaymentIntent.create(captor.capture())).thenReturn(intent);
+            mocked.when(() -> PaymentIntent.create(captor.capture(), optionsCaptor.capture()))
+                    .thenReturn(intent);
 
             Map<String, Object> response = adapter.createOrder(
                     "ORDER_TEST", new BigDecimal("12.50"), "INR");
@@ -78,6 +81,8 @@ class StripeAdapterTest {
             assertEquals(1250L, params.getAmount());
             assertEquals("inr", params.getCurrency());
             assertEquals("ORDER_TEST", params.getMetadata().get("internal_order_id"));
+            // The retry key travels with the request, so Stripe deduplicates a retry
+            assertEquals("ORDER_TEST", optionsCaptor.getValue().getIdempotencyKey());
 
             // Response carries the REAL Stripe id + client_secret, not a fabricated one
             assertEquals("pi_mock_123", response.get("id"));
