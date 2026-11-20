@@ -1,5 +1,6 @@
 package com.mentorly.payment;
 
+import com.mentorly.common.SecretComparison;
 import com.razorpay.RazorpayClient;
 import com.razorpay.RazorpayException;
 import com.razorpay.Refund;
@@ -167,7 +168,7 @@ public class RazorpayAdapter implements PaymentGateway {
             }
 
             String expectedSignature = hexString.toString();
-            boolean verified = expectedSignature.equals(signature);
+            boolean verified = SecretComparison.constantTimeEquals(expectedSignature, signature);
 
             if (!verified) {
                 LOG.warn("Razorpay signature MISMATCH: paymentId={}, orderId={}", paymentId, orderId);
@@ -265,7 +266,7 @@ public class RazorpayAdapter implements PaymentGateway {
             }
 
             String expectedSignature = hexString.toString();
-            boolean verified = expectedSignature.equals(signatureHeader);
+            boolean verified = SecretComparison.constantTimeEquals(expectedSignature, signatureHeader);
 
             LOG.info("Razorpay webhook signature verification: {}", verified ? "PASSED" : "FAILED");
             return verified;

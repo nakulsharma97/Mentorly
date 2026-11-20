@@ -1,5 +1,6 @@
 package com.mentorly.payout;
 
+import com.mentorly.common.SecretComparison;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.wallet.WalletLedgerEntry;
@@ -549,7 +550,7 @@ public class RazorpayRouteService {
             }
 
             String expectedSignature = hexString.toString();
-            boolean verified = expectedSignature.equals(signatureHeader);
+            boolean verified = SecretComparison.constantTimeEquals(expectedSignature, signatureHeader);
             LOG.info("Razorpay payout webhook signature verification: {}", verified ? "PASSED" : "FAILED");
             return verified;
         } catch (java.security.GeneralSecurityException e) {
