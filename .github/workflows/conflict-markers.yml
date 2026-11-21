@@ -1,0 +1,42 @@
+name: conflict-markers
+
+# Git writes three marker forms when a merge conflicts. If one is committed,
+# GitHub Actions cannot parse the affected workflow and the whole pipeline dies
+# with a parser error that names no file — which is exactly what happened to
+# backend-ci.yml and security-scan.yml. This guard names the offending files
+# instead.
+#
+# Deliberately a separate workflow with no `paths:` filter: a guard inside
+# backend-ci.yml could not run when backend-ci.yml itself is the broken file,
+# and a path filter would miss markers committed anywhere else.
+#
+# The marker forms are spelled with repetition counts so that this file cannot
+# match itself.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-conflict-markers:
+    name: Fail on unresolved merge-conflict markers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan tracked files for conflict markers
+        run: |
+          set -euo pipefail
+          # git grep only reads tracked files, so build output and dependencies
+          # cannot produce a false positive.
+          if git grep -nEI '^(<{7}( .*)?$|={7}$|>{7}( .*)?$)' -- .; then
+            echo "::error::Unresolved merge-conflict markers found in the files listed above."
+            echo "Remove every marker line and keep exactly one side of each block before pushing."
+            exit 1
+          fi
+          echo "No merge-conflict markers found in tracked files."

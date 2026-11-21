@@ -225,7 +225,6 @@ jobs:
       # (provenance and sbom attestations make the tag point at an index), which
       # is what the registry serves for the tag; Trivy scans its manifests.
       # Requires no secret; uses the public Trivy vulnerability DB.
-<<<<<<< HEAD
       - name: Verify image digest
         if: github.event_name == 'push' || github.event_name == 'release'
         env:
@@ -241,23 +240,14 @@ jobs:
       - name: Scan image for vulnerabilities
         if: github.event_name == 'push' || github.event_name == 'release'
         continue-on-error: true
-        uses: aquasecurity/trivy-action@v0.29.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          # trivy-action v0.29.0 exposes `image-ref` (with `scan-type: image`),
-          # not `image`.
+          # Pinned to the v0.36.0 commit. `image-ref` is the input this action
+          # defines (together with `scan-type: image`), not `image`.
           image-ref: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
           scan-type: image
           # Vulnerability scanning only; secret scanning added minutes to the job.
           scanners: vuln
-=======
-      # Use the published scan action directly; the obsolete setup action is not
-      # published and prevents the workflow from being prepared.
-      - name: Scan image for vulnerabilities
-        if: github.event_name == 'push' || github.event_name == 'release'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
->>>>>>> origin/main
           severity: HIGH,CRITICAL
           exit-code: 0
           format: table
