@@ -125,6 +125,22 @@ jobs:
           path: backend/target/site/jacoco/
           retention-days: 7
 
+      # ── MySQL-only suite (@Tag("mysql")) ────────────────────────────────────
+      # The default suite excludes these classes, and every other integration test
+      # pins an H2 in-memory datasource, so without this step the mysql:8.4
+      # service container above is never queried. MATCH ... AGAINST, EXPLAIN and
+      # the FULLTEXT index only exist on real MySQL.
+      #
+      # MentorSearchQueryCountMySqlTest is deliberately NOT listed: it asserts
+      # against the ~22k-row perf seed (scripts/perf/seed_mentors.sql), which is
+      # local-only by design. See docs/TESTING.md.
+      - name: Run MySQL-only tests
+        run: mvn -B test -Pmysql-tests -Dtest='MySqlSchemaValidationTest,MentorSearchPriceRangeMySqlTest'
+        env:
+          TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/skill_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: testpass123
+
       - name: Package JAR
         run: mvn -B package -DskipTests -Dmaven.test.skip=true
 

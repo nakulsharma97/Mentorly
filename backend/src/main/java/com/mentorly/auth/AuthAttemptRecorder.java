@@ -26,9 +26,6 @@ import java.time.OffsetDateTime;
  * <p>Login and forgot-password each keep their own row (keyed by
  * {@link AttemptType}) so one flow can never exhaust the other's quota.
  */
-/**
- * Encapsulates auth attempt recorder.
- */
 @Service
 @RequiredArgsConstructor
 public class AuthAttemptRecorder {

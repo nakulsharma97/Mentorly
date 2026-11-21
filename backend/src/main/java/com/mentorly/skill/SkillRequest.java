@@ -20,9 +20,6 @@ import java.time.OffsetDateTime;
  * A user-submitted request to add a new skill category to the catalog.
  * Admins approve or reject these requests via the admin skill endpoints.
  */
-/**
- * Encapsulates skill request.
- */
 @Getter
 @Setter
 @Entity

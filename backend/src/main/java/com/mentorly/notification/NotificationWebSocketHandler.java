@@ -19,9 +19,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Encapsulates notification web socket.
- */
 @Slf4j
 @Component
 @RequiredArgsConstructor

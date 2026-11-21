@@ -18,7 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Encapsulates STOMP over WebSocket messaging configuration.
+ * STOMP over WebSocket messaging configuration.
  * <p>
  * Replaces the three legacy raw {@link org.springframework.web.socket.TextWebSocketHandler}
  * endpoints ({@code /ws/chat}, {@code /ws/chat/direct}, {@code /ws/notifications}) with a

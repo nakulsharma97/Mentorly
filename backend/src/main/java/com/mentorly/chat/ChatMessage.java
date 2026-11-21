@@ -15,9 +15,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates chat message.
- */
 @Getter
 @Setter
 @Entity

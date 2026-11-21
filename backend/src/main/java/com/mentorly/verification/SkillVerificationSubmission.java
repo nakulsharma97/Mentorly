@@ -16,9 +16,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates skill verification submission.
- */
 @Getter
 @Setter
 @Entity

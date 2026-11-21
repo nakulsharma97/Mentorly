@@ -17,9 +17,6 @@ import java.time.OffsetDateTime;
  * and when it expires — so downloads can be authorized and expired files can
  * be purged. The on-disk filename is the UUID stored in {@link #storedName}.
  */
-/**
- * Encapsulates stored file.
- */
 @Getter
 @Setter
 @Entity

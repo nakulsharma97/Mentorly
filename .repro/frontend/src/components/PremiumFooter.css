@@ -1,0 +1,503 @@
+/* ═══════════════════════════════════════════════════
+   Mentorly Footer — compact gradient CTA + light footer bar
+   Scoped to .premium-footer / .mf-* so nothing here can reach
+   the header, hero or any other landing section.
+   ═══════════════════════════════════════════════════ */
+
+.premium-footer {
+  --mf-container: 1440px;
+  --mf-gutter: clamp(16px, 4vw, 40px);
+  --mf-ink: #0c1e1a;
+  --mf-muted: #4f6a63;
+  --mf-line: rgba(12, 30, 26, 0.1);
+  --mf-accent: #0b5a4a;
+
+  position: relative;
+  width: 100%;
+  margin-top: auto;
+  padding: 0;
+}
+
+/* The standalone CTA section that used to sit above the footer is superseded by
+   the footer's own banner; hide it so the two never stack. Intentionally scoped
+   to the single band that is a direct child of the landing <main>. */
+.landing-shell > main > .landing-cta-band {
+  display: none;
+}
+
+/* ── CTA banner ── */
+.mf-cta-shell {
+  max-width: var(--mf-container);
+  margin: 0 auto;
+  padding: clamp(18px, 3vw, 40px) var(--mf-gutter) clamp(24px, 3.4vw, 44px);
+}
+
+.mf-cta {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 26px;
+  padding: clamp(30px, 3.4vw, 44px) clamp(20px, 4vw, 56px);
+  text-align: center;
+  color: #ffffff;
+  background:
+    radial-gradient(circle at 12% 18%, rgba(255, 255, 255, 0.1), transparent 44%),
+    radial-gradient(circle at 88% 82%, rgba(125, 219, 255, 0.18), transparent 48%),
+    linear-gradient(
+      100deg,
+      #0a4438 0%,
+      #0d6653 34%,
+      #0f7a63 56%,
+      #106a76 80%,
+      #0d5165 100%
+    );
+  box-shadow:
+    0 22px 54px rgba(9, 58, 48, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* Decorative rings — understated, clipped by the banner radius. */
+.mf-cta-orb {
+  position: absolute;
+  z-index: -1;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(255, 255, 255, 0.06),
+    transparent 70%
+  );
+}
+
+.mf-cta-orb-left {
+  width: 420px;
+  height: 420px;
+  left: -180px;
+  bottom: -200px;
+}
+
+.mf-cta-orb-right {
+  width: 460px;
+  height: 460px;
+  right: -190px;
+  bottom: -230px;
+  border-color: rgba(180, 240, 255, 0.14);
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(150, 230, 255, 0.1),
+    transparent 70%
+  );
+}
+
+.mf-cta-dot {
+  position: absolute;
+  z-index: -1;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: rgba(126, 232, 208, 0.55);
+  pointer-events: none;
+}
+
+.mf-cta-dot-left {
+  top: 34%;
+  left: 6%;
+}
+
+.mf-cta-dot-right {
+  top: 38%;
+  right: 9%;
+  background: rgba(140, 226, 255, 0.45);
+}
+
+.mf-cta-inner {
+  position: relative;
+  z-index: 1;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.mf-cta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.12);
+  color: #eafaf5;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.mf-cta h2 {
+  margin: 16px 0 0;
+  color: #ffffff;
+  font-size: clamp(1.6rem, 2.6vw, 2.25rem);
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.mf-cta p {
+  margin: 12px auto 0;
+  max-width: 40rem;
+  color: rgba(255, 255, 255, 0.84);
+  font-size: clamp(0.94rem, 1.05vw, 1.02rem);
+  line-height: 1.65;
+}
+
+/* Keeps the closing clause on its own line, as in the reference banner. */
+.mf-cta-line {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.mf-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 22px;
+}
+
+.mf-cta-primary,
+.mf-cta-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 13px 28px;
+  border-radius: 12px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.mf-cta-primary {
+  border: 1px solid #ffffff;
+  background: #ffffff;
+  color: #0b5346;
+  box-shadow: 0 10px 22px rgba(4, 38, 32, 0.16);
+}
+
+.mf-cta-primary:hover {
+  background: #f2fffb;
+  border-color: #f2fffb;
+  transform: translateY(-1px);
+}
+
+.mf-cta-secondary {
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.mf-cta-secondary:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.mf-cta-primary:focus-visible,
+.mf-cta-secondary:focus-visible {
+  outline: 2px solid #b8fff0;
+  outline-offset: 3px;
+}
+
+/* ── Footer bar ── */
+.mf-bar {
+  background: linear-gradient(180deg, #f4f9f7 0%, #eef5f2 100%);
+  border-top: 1px solid var(--mf-line);
+}
+
+.mf-bar-inner {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 2.6vw, 32px);
+  max-width: var(--mf-container);
+  margin: 0 auto;
+  padding: clamp(20px, 2.2vw, 26px) var(--mf-gutter);
+  color: var(--mf-ink);
+}
+
+.mf-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 auto;
+}
+
+.mf-logo {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #0d5f4d, #0a473b);
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  box-shadow: 0 6px 16px rgba(10, 71, 59, 0.22);
+}
+
+.mf-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mf-brand-text strong {
+  color: var(--mf-ink);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.mf-brand-text span {
+  color: var(--mf-muted);
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.mf-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: clamp(14px, 2.2vw, 30px);
+  flex: 1 1 auto;
+  padding: 0 clamp(8px, 2vw, 28px);
+}
+
+.mf-nav a {
+  color: #3d5b53;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.2s ease;
+}
+
+.mf-nav a:hover {
+  color: var(--mf-accent);
+}
+
+.mf-nav a:focus-visible {
+  outline: 2px solid rgba(11, 90, 74, 0.45);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.mf-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding-left: clamp(16px, 2.4vw, 32px);
+  /* Keeps the legal text clear of the floating back-to-top control. */
+  padding-right: 56px;
+  border-left: 1px solid var(--mf-line);
+  text-align: right;
+}
+
+.mf-meta p {
+  margin: 0;
+  color: var(--mf-muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+/* Visually hidden, available to screen readers (the heart emoji is decorative). */
+.mf-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Responsive ── */
+@media (max-width: 1080px) {
+  .mf-bar-inner {
+    flex-wrap: wrap;
+    row-gap: 16px;
+  }
+
+  .mf-nav {
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    padding: 0;
+  }
+
+  .mf-meta {
+    margin-left: auto;
+    border-left: 0;
+    padding-left: 0;
+    padding-right: 56px;
+  }
+}
+
+@media (max-width: 720px) {
+  .mf-cta-shell {
+    padding: 18px var(--mf-gutter) 22px;
+  }
+
+  .mf-cta {
+    border-radius: 20px;
+    padding: 30px 20px 32px;
+  }
+
+  .mf-cta-orb-left {
+    width: 300px;
+    height: 300px;
+    left: -150px;
+    bottom: -160px;
+  }
+
+  .mf-cta-orb-right {
+    width: 320px;
+    height: 320px;
+    right: -150px;
+    bottom: -180px;
+  }
+
+  .mf-cta-dot {
+    display: none;
+  }
+
+  .mf-cta-actions {
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 22px;
+  }
+
+  .mf-cta-primary,
+  .mf-cta-secondary {
+    width: 100%;
+    max-width: 320px;
+  }
+
+  .mf-bar-inner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 18px;
+    padding-top: 22px;
+    padding-bottom: 24px;
+  }
+
+  .mf-logo {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    font-size: 18px;
+  }
+
+  .mf-brand-text strong {
+    font-size: 18px;
+  }
+
+  .mf-nav {
+    order: 0;
+    flex: 0 0 auto;
+    gap: 12px 22px;
+  }
+
+  .mf-nav a {
+    font-size: 14px;
+  }
+
+  .mf-meta {
+    margin-left: 0;
+    width: 100%;
+    padding: 16px 0 0;
+    border-top: 1px solid var(--mf-line);
+    text-align: left;
+  }
+
+  .mf-meta p {
+    font-size: 12.5px;
+  }
+}
+
+/* ── Dark theme ──
+   `!important` mirrors the landing page's existing dark-mode overrides: the
+   global theme reset forces every button/link/text node to a neutral colour,
+   so the footer re-asserts its own palette the same way AuthPage.css does. */
+[data-theme="dark"] .mf-bar {
+  background: linear-gradient(180deg, #0d211c 0%, #0b1c18 100%);
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .premium-footer .mf-brand-text strong {
+  color: #eef6f2 !important;
+}
+
+[data-theme="dark"] .premium-footer .mf-brand-text span,
+[data-theme="dark"] .premium-footer .mf-meta p {
+  color: #9db3ac !important;
+}
+
+[data-theme="dark"] .premium-footer .mf-nav a {
+  color: #c3d5ce !important;
+}
+
+[data-theme="dark"] .premium-footer .mf-nav a:hover {
+  color: #7ff0d5 !important;
+}
+
+[data-theme="dark"] .mf-meta {
+  border-left-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-theme="dark"] .premium-footer .mf-cta-primary {
+  background: #ffffff !important;
+  border-color: #ffffff !important;
+  color: #0b5346 !important;
+}
+
+[data-theme="dark"] .premium-footer .mf-cta-primary:hover {
+  background: #f2fffb !important;
+  border-color: #f2fffb !important;
+  color: #0b5346 !important;
+}
+
+[data-theme="dark"] .premium-footer .mf-cta-secondary {
+  border-color: rgba(255, 255, 255, 0.32) !important;
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] .mf-nav a:focus-visible {
+  outline-color: rgba(127, 240, 213, 0.6);
+}
+
+/* ── Motion preferences ── */
+@media (prefers-reduced-motion: reduce) {
+  .mf-cta-primary,
+  .mf-cta-secondary,
+  .mf-nav a {
+    transition: none;
+  }
+
+  .mf-cta-primary:hover {
+    transform: none;
+  }
+}

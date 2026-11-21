@@ -24,9 +24,6 @@ import java.time.OffsetDateTime;
  * {@code UserReport} (the manual complaints queue) so automated detection
  * pipelines and content-level flags live in their own table.
  */
-/**
- * Encapsulates flagged content.
- */
 @Getter
 @Setter
 @Entity

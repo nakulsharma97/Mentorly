@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * Encapsulates favorite-mentor (saved-mentor) business logic.
+ * Favorite-mentor (saved-mentor) business logic.
  *
  * <p>Only authenticated learners may manage favorites, and a learner can only
  * ever see or modify their <em>own</em> rows — all queries are scoped by the

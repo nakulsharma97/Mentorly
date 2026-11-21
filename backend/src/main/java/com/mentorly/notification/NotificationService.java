@@ -8,6 +8,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Collection;
 
@@ -65,12 +67,58 @@ public class NotificationService {
         notification.setExpiresAt(expiresAt);
         notificationRepository.save(notification);
 
-        // Push real-time notification via the legacy raw WebSocket handler
-        webSocketHandler.broadcastToUser(userId, notification);
+        deliverAfterCommit(userId, user, notification);
 
-        // Push the same payload over STOMP to the user's private queue. The user
-        // destination name is the account email, which must match the
-        // Principal#getName() installed on the STOMP CONNECT frame.
+        NotificationPreference preference = getOrCreatePreference(user);
+        if (shouldSendEmail(preference, user.getRole(), type)) {
+            emailNotificationService.sendNotificationEmail(
+                    user,
+                    "Mentorly: " + title,
+                    message + "\n\nType: " + type + "\nReference: " + (referenceId == null ? "n/a" : referenceId));
+        }
+    }
+
+    /**
+     * Pushes a persisted notification to the live transports, but only after the
+     * caller's transaction commits.
+     *
+     * <p>{@code notifyUser} is called from inside transactional business methods
+     * (booking accepted, payment escrowed, dispute filed…). The row is not
+     * committed at that point, so pushing immediately could announce an event
+     * that then rolls back, and a client that reacts by refetching would read the
+     * pre-commit state. Deferring to {@code afterCommit} makes the push mean what
+     * it says. Callers with no transaction have nothing to wait for, so the push
+     * is immediate there.
+     */
+    private void deliverAfterCommit(Long userId, User user, AppNotification notification) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    pushToTransports(userId, user, notification);
+                }
+            });
+            return;
+        }
+        pushToTransports(userId, user, notification);
+    }
+
+    /**
+     * Delivers one notification over both live transports. A failing push is
+     * logged and swallowed: real-time delivery must never fail the notification
+     * itself, which is already persisted at this point.
+     */
+    private void pushToTransports(Long userId, User user, AppNotification notification) {
+        // Legacy raw WebSocket handler, still fed until the old clients retire.
+        try {
+            webSocketHandler.broadcastToUser(userId, notification);
+        } catch (RuntimeException ex) {
+            log.warn("Failed to push WebSocket notification for userId={}: {}", userId, ex.getMessage());
+        }
+
+        // The same payload over STOMP. The user destination name is the account
+        // email, which must match the Principal#getName() installed on the STOMP
+        // CONNECT frame.
         try {
             SimpMessagingTemplate messagingTemplate = messagingTemplateProvider.getIfAvailable();
             if (messagingTemplate != null) {
@@ -80,16 +128,7 @@ public class NotificationService {
                         NotificationWebSocketHandler.NotificationPayload.from(notification));
             }
         } catch (RuntimeException ex) {
-            // A failed real-time push must never fail the notification itself.
             log.warn("Failed to push STOMP notification for userId={}: {}", userId, ex.getMessage());
-        }
-
-        NotificationPreference preference = getOrCreatePreference(user);
-        if (shouldSendEmail(preference, user.getRole(), type)) {
-            emailNotificationService.sendNotificationEmail(
-                    user,
-                    "Mentorly: " + title,
-                    message + "\n\nType: " + type + "\nReference: " + (referenceId == null ? "n/a" : referenceId));
         }
     }
 

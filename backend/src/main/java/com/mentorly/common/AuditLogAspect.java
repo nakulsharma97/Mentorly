@@ -9,9 +9,6 @@ import org.aspectj.lang.annotation.Aspect;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
-/**
- * Encapsulates audit log aspect.
- */
 @Slf4j
 @Aspect
 @Component

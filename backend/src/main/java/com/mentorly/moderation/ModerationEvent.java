@@ -20,9 +20,6 @@ import java.time.OffsetDateTime;
  * Append-only timeline entry for a flagged content item. Records who did what,
  * and the status transition, so the full moderation history is auditable.
  */
-/**
- * Encapsulates moderation event.
- */
 @Getter
 @Setter
 @Entity

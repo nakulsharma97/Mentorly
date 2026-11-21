@@ -10,6 +10,11 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Single-runner guard for {@code @Scheduled} jobs when the application runs
@@ -34,6 +39,17 @@ import java.sql.SQLException;
  * <p>The task owns its own transaction boundary. Callers must therefore not be
  * {@code @Transactional} themselves (that transaction would commit after the
  * lock was already released); annotate the work inside the task instead.
+ *
+ * <p><strong>Advisory locks exist only on MySQL/MariaDB.</strong> The application
+ * also runs on H2 (dev profile, every {@code @SpringBootTest}), where
+ * {@code SELECT GET_LOCK(...)} is a syntax error — every scheduled job died with
+ * "Unexpected error occurred in scheduled task" on each cycle and the booking
+ * lifecycle, completion escalation and purges never ran outside production. When
+ * the database rejects the lock function itself, this service falls back to an
+ * in-process lock, which gives the same single-runner guarantee because there is
+ * only one JVM to serialise against. A connectivity or permission failure is
+ * <em>not</em> a missing function: it still fails loudly, so a real MySQL
+ * deployment cannot silently degrade to single-instance semantics.
  */
 @Slf4j
 @Service
@@ -47,6 +63,18 @@ public class SchedulerLockService {
     private static final String RELEASE_SQL = "SELECT RELEASE_LOCK(?)";
 
     private final DataSource dataSource;
+
+    /** Used only when the database has no advisory locks (dev/test H2). */
+    private final Map<String, ReentrantLock> inProcessLocks = new ConcurrentHashMap<>();
+
+    private final AtomicBoolean fallbackLogged = new AtomicBoolean();
+
+    /**
+     * {@code null} until the first run decides; {@code false} once the database
+     * has rejected {@code GET_LOCK} as an unknown function, after which every run
+     * takes the in-process path without touching the database again.
+     */
+    private volatile Boolean advisoryLocksAvailable;
 
     /**
      * Runs {@code task} only on the instance that wins the named advisory
@@ -72,7 +100,27 @@ public class SchedulerLockService {
 
         Connection lockConnection = borrowConnection(safeName);
         try {
-            if (!Integer.valueOf(1).equals(acquireLock(lockConnection, safeName))) {
+            if (Boolean.FALSE.equals(advisoryLocksAvailable)) {
+                return runWithInProcessLock(safeName, task);
+            }
+            Integer acquired;
+            try {
+                acquired = acquireLock(lockConnection, safeName);
+            } catch (IllegalStateException ex) {
+                if (!isMissingLockFunction(ex.getCause())) {
+                    // A real failure (connectivity, permissions, deadlock) must
+                    // stay loud: downgrading here would silently disable leader
+                    // election on a healthy MySQL deployment.
+                    throw ex;
+                }
+                advisoryLocksAvailable = Boolean.FALSE;
+                if (fallbackLogged.compareAndSet(false, true)) {
+                    log.warn("Database has no GET_LOCK/RELEASE_LOCK functions; scheduled jobs fall back "
+                            + "to an in-process lock. That is only correct for a single instance (dev/test).");
+                }
+                return runWithInProcessLock(safeName, task);
+            }
+            if (!Integer.valueOf(1).equals(acquired)) {
                 // Another instance holds the lock for this cycle; it is not ours
                 // to release, and recording anything here would be a no-op.
                 log.debug("Scheduler lock '{}' is held by another instance; skipping", safeName);
@@ -88,6 +136,45 @@ public class SchedulerLockService {
             return true;
         } finally {
             closeQuietly(lockConnection, safeName);
+        }
+    }
+
+    /**
+     * Whether the driver rejected {@code GET_LOCK} because the function does not
+     * exist (H2 and other non-MySQL databases), as opposed to failing for a real
+     * reason. H2 reports {@code Function "GET_LOCK" not found}; MySQL syntax
+     * errors carry SQLState 42xxx.
+     */
+    private static boolean isMissingLockFunction(Throwable cause) {
+        if (!(cause instanceof SQLException)) {
+            return false;
+        }
+        SQLException sqlException = (SQLException) cause;
+        String message = sqlException.getMessage();
+        if (message == null || !message.toUpperCase(Locale.ROOT).contains("GET_LOCK")) {
+            return false;
+        }
+        String state = sqlException.getSQLState();
+        return message.toLowerCase(Locale.ROOT).contains("not found")
+                || (state != null && state.startsWith("42"));
+    }
+
+    /**
+     * Single-runner guard for databases without advisory locks. One JVM means one
+     * candidate, so a JVM-local lock provides exactly the guarantee the database
+     * lock would: a second overlapping run inside this process is skipped.
+     */
+    private boolean runWithInProcessLock(String lockName, Runnable task) {
+        ReentrantLock lock = inProcessLocks.computeIfAbsent(lockName, name -> new ReentrantLock());
+        if (!lock.tryLock()) {
+            log.debug("In-process scheduler lock '{}' is held; skipping", lockName);
+            return false;
+        }
+        try {
+            task.run();
+            return true;
+        } finally {
+            lock.unlock();
         }
     }
 

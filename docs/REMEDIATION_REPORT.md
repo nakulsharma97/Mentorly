@@ -1,201 +1,157 @@
-# Remediation report
+# Remediation Report
 
-Evidence levels: **TESTED** (a test or command was run and its output is quoted),
-**TESTED-PARTIAL** (part of the claim is covered by a run, part is not),
-**READ** (found by reading, not reproduced), **UNVERIFIED** (could not be checked;
-the reason is given), **DISPROVED** (the premise was wrong; nothing changed).
+Per-part record of the reliability / money / security / performance /
+maintainability remediation. Every row states how far it was proved. Nothing here
+is claimed as working without the command output that shows it.
 
-No row in this document is allowed to claim more than its evidence supports.
+## Evidence levels used in this document
 
----
-
-## Integration onto `main`
-
-`main` had already absorbed the part1–part5 work (reliability, money, security, performance, maintainability), but
-the Phase 1 money fixes and the CI image-name fix were still sitting on side branches. On top of `main` @ `280ebd6`:
-
-- merged `phase1-money` (P1 session-price trust, P2 locked read + settled-payment guard, P3 constant-time
-  signature comparison, P4 inline gateway retry, the MySQL concurrency suites, the Stripe idempotency key) — no
-  conflicts;
-- merged `ci-fix-image-name` (lowercase registry reference computed once per job, `image-ref` instead of the
-  unknown `image` input, non-blocking report-only scan, digest guard, lowercase display strings) — no conflicts;
-- fixed the same wrong Trivy input in `security-scan.yml` (the weekly backend image scan used `image:`, which
-  `trivy-action@v0.29.0` does not define, so that job could never have scanned anything).
-
-### Verification on the merged tree
-
-| Suite | Result |
+| Level | Meaning |
 |---|---|
-| `mvn -B verify` | BUILD SUCCESS — 919 tests, 0 failures, 4 skipped, coverage gate met |
-| `mvn -B verify -Pmysql-tests -Djacoco.skip=true` (local MySQL 8.0) | BUILD SUCCESS — 19 tests, 0 failures |
-| `actionlint 1.7.7` over all 5 workflows | 0 findings |
-| frontend `npm run lint` / `npm test` / `npm run build` | lint exit 0, **47/47 test files**, build OK (4.29 s) |
+| **TESTED** | A test or command was run here and its output is quoted or summarised. |
+| **TESTED-PARTIAL** | Part of the path was executed; the remainder needs an environment this machine lacks (Docker, MySQL, a gateway, Actions). |
+| **READ** | Established by reading the code, not reproduced. |
+| **UNVERIFIED** | Could not be checked here; the reason is stated. |
+| **DISPROVED** | The reported problem does not reproduce; the code was left unchanged. |
 
-### What is deliberately still open
+## Environment (limits that apply to every part)
 
-- **Six `.broken` test files** remain, untracked and gitignored (deleting one is unrecoverable from git):
-  `RefreshTokenSessionCleanupServiceTest`, `BookingControllerServiceTest`, `BookingPaymentWalletE2ETest`,
-  `PaymentControllerServiceTest`, `BookingChatWebSocketHandlerTest`, `DirectChatWebSocketHandlerTest`. All six are
-  `com.skillswap.*` snapshots from before the package rename. Not deleted (that needs an explicit decision).
-- **`MessageAppNewChat.test.jsx`** stays a known flaky test (fails only under full-suite load).
-- **Live-gateway, GHCR and GitHub Actions behaviour** cannot be verified on this machine: no Docker, no Razorpay or
-  Stripe keys, and workflows cannot be executed locally.
-
-## Phase 0 — baseline and re-check (no behaviour changes)
-
-Branch `phase0-baseline`. No production or test code was modified in this phase.
-
-### Baseline, measured on this machine, 2026-11-16
-
-| Suite | Command | Result |
-|---|---|---|
-| Backend | `mvn -B verify` | **BUILD SUCCESS** — 894 tests, **0 failures, 0 errors**, 4 skipped, 80 test classes; "All coverage checks have been met" |
-| Backend static analysis | (part of `verify`) | Checkstyle **80** violations, PMD **455** — both report-only (`failOnViolation=false`), so they do not gate the build |
-| Frontend | `npm run lint` | exit 0 |
-| Frontend | `npm test` (`vitest run`) | **47 files, 397 tests passed**, exit 0 |
-| Frontend | `npm run build` | exit 0, `built in 6.12s` |
-
-Build size at baseline (`frontend/dist`): **6.1 MB total, 3.6 MB of JS**. Largest
-chunks: `exceljs` 912 KB, `pdf` 420 KB, `admin` 296 KB, `canvas` 196 KB,
-`vendor` 180 KB.
-
-The single failure recorded in `docs/DEVOPS_BASELINE.md`
-(`BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`)
-**passes now** — it was fixed by the `bookings.payment_status` mirror commit that
-is already on `main`. Baseline is therefore green before any change in this brief.
-
-### Which database the tests use
-
-| Evidence | Value |
+| Thing | State |
 |---|---|
-| Test files that pin `jdbc:h2` in their `@SpringBootTest` properties | **24** |
-| Classes tagged `@Tag("mysql")` | **3**: `MySqlSchemaValidationTest`, `MentorSearchPriceRangeMySqlTest`, `MentorSearchQueryCountMySqlTest` |
-| `maven-surefire-plugin` (default run) | `<excludedGroups>mysql</excludedGroups>` — the three tagged classes do **not** run in `mvn -B verify` |
-| `mysql-tests` profile | `<groups>mysql</groups>`, `excludedGroups` overridden empty — runs only the tagged classes |
-| `application.yml` datasource | `jdbc:mysql://localhost:3306/mentorly` unless `SPRING_DATASOURCE_URL` is set |
-| CI (`backend-ci.yml`) | `mysql:8.4` (`skill_test`, root/testpass123) and `redis:7` service containers |
+| OS / shell | Windows 10, Git Bash |
+| Java / Maven | Java 21.0.11, Maven 3.9.16 |
+| Node | v24.16.0 (npm 11.13.0); portable v22.23.4 (npm 10.9.9) for Node-22 checks |
+| Docker / docker compose | **not installed** — every image build and container run is UNVERIFIED |
+| MySQL server | **8.0 reachable at 127.0.0.1:3306** (`root` / `12345`) with the throwaway `mentorly_perf` schema, already seeded with 22 000 users / 40 000 sessions. CI's service container is **8.4**: version parity is not proven. |
+| GitHub Actions | cannot run locally — workflow logic is READ, YAML is parse-checked |
+| Payment gateways | no live keys; gateway branches are exercised only through mocks/tests |
 
-So: the default suite is H2; real-MySQL coverage exists only behind the tag, and
-that tag is **not** part of `mvn -B verify`.
+## Migration log
 
-**Proposal (needs your approval, see the question at the end of the phase):** put
-the Phase 1 concurrency test behind the existing `@Tag("mysql")` + `mysql-tests`
-profile rather than adding Testcontainers. It needs no new dependency, no Docker
-daemon, and it can run here against the local MySQL 8.0 server (which I have
-already proven works for the three tagged classes: 7 tests passed locally).
+Rule: **never edit an existing `backend/src/main/resources/db/migration` file.**
+New behaviour means a new file with the next free version.
 
-### Regression check of items that look fixed (reading only, no code changed)
-
-| Item | Covering test | Would it fail if the fix were reverted? |
+| Fact | Measured 2026-11-06 | Command |
 |---|---|---|
-| Scheduler lock release | `SchedulerLockServiceTest.runIfLeaderReleasesLockAndClosesConnectionWhenTaskThrows`, `…ReleasesTheLockOnlyAfterTheTaskReturned`, `…TerminatesConnectionWhenReleaseDoesNotSucceed`; `SchedulerLockServiceH2IntegrationTest.repeatedRunsNeverLeaveTheLockOnAPooledConnection` | **Yes** — each asserts `RELEASE_LOCK` on the same borrowed connection / `abort` on the pooled one |
-| Generic login error | `AuthServiceTest.loginUnknownAccountReturnsGenericInvalidCredentials`; `AuthRateLimitIntegrationTest.disabledAccountLookAlikeAnUnknownAccountUntilThePasswordIsProven` | **Yes** — asserts the same `INVALID_CREDENTIALS` 401 for both cases |
-| Per-account login throttle (V82) | `AuthRateLimitIntegrationTest.login_allowsFiveFailedAttemptsThenBlocksTheSixth`, `…blockedLoginAttempt_doesNotExtendTheWindow`, `…successfulLogin_resetsTheFailureCounter`, `…login_worksAgainAfterTheWindowExpires` | **Yes** — each drives the counter through the API. Migration `V82__account_login_attempts.sql` is present |
-| `/complete` is confirmation-only | `BookingCompletionConfirmationTest.confirmSessionCompletion_rejectsIfNotAwaitingConfirmation`, `…bothConfirm_completesBooking`, `…rejectsDuplicateConfirmation`; `BookingDirectCompletionTest` | **Yes** — they assert a single participant cannot complete the booking |
-| Unified cancel/refund | `BookingCancellationRefundTest.walletEscrow_refundsWalletExactlyOnce(String endpoint)` and its siblings (parameterised over **both** cancel endpoints), `repeatedCancellation_neverCreatesSecondRefundEntry` | **Yes** — the parameterisation is exactly what proves the two endpoints agree |
-| Booking row lock | `BookingConcurrencyTest` (4 tests), `BookingLifecycleServiceTest` | **TESTED-PARTIAL** — the concurrency tests pass, but they run on **H2**, and none asserts that the lock itself is taken; reverting `findByIdWithLock` → `findById` could still pass them. This is a gap for Phase 1 |
-| `BookingListItemResponse` | `BookingLifecycleIntegrationTest…thenPaymentSerializes` (asserts flat `paymentStatus` and `payment` absent) | **Yes** — reverting to entity serialisation fails both assertions |
-| Batch mentor scoring | `MentorSearchQueryCountMySqlTest` — `[perf] search size=20 statements=6, size=50 statements=6` | **Yes**, but it is `@Tag("mysql")` and therefore **excluded from `mvn -B verify`**. Gap: nothing in the default suite catches a returned N+1 |
-| Single-EXISTS price filter | `MentorSearchPriceRangeMySqlTest` (6 tests) | Same gap — MySQL-tagged only |
-| `getRequestKey` / GET dedupe | `frontend/src/api/clientDedupe.test.js`, plus `clientSentry.test.js` | **Yes** for dedupe; the helper lives in `src/api/client.js` (not `services/client.js`) |
-| `clearGetCache` on auth change | `frontend/src/api/clientDedupe.test.js` | **Yes** |
-| `cache.js` removed | no file at `frontend/src/services/cache.js`, and no import of it anywhere in `src` | n/a — confirmed absent |
+| Files in `db/migration` | **83** | `ls backend/src/main/resources/db/migration \| wc -l` |
+| Highest version | **V82** (`V82__account_login_attempts.sql`) | `ls ... \| LC_ALL=C sort -V \| tail -3` |
+| Next free version | **V83** | — |
+| Note | a decimal version `V8.1` is present; sort versions numerically, never as strings. `MAX(version)` on the VARCHAR column returns **`9`** (string order), the real highest is **82** — order by `installed_rank` instead | measured read-only on `mentorly_perf` |
 
-## Phase 1 — money fixes (P1, P2, P3, P4)
+> **Correction to the brief:** it states the latest migration is V81 with 82 files.
+> The folder actually holds **83 files up to V82**. The next free number for any
+> migration in this work is therefore **V83**.
 
-Branch `phase1-money`, five commits, nothing merged or pushed.
+## Baselines (PART 0)
 
-| ID | Problem | Evidence | Failing first | Fix | Trade-off | Remains |
-|---|---|---|---|---|---|---|
-| P1 | `createPaymentOrder` trusted the client amount | **TESTED** | `PaymentServiceTest.createPaymentOrderRejectsAmountThatDoesNotMatchTheSessionPrice` — on the pre-fix service the proof test `amountBelowTheSessionPriceIsRejected` failed (2 failures against HEAD, 0 after) | Reads `session.getPriceAmount()`, rejects a null/zero price and any amount that does not `compareTo` equal | The client's amount is now only a claim; a stale session price in the UI turns into a clear 400 instead of a wrong charge | none |
-| P2 | Unlocked load; a second intent could replace an ESCROWED link | **TESTED** | `PaymentServiceTest.createPaymentOrderRejectsEscrowedPayment` (+ RELEASED, COMPLETED) and `createPaymentOrderAllowsNewAttemptAfterInitiatedPayment` (+ FAILED, REFUNDED) | `findByIdWithLock`, then reject when the linked payment is ESCROWED/RELEASED/COMPLETED | Locking adds a row lock on the intent path; INITIATED/FAILED/REFUNDED remain replaceable, as before | The two-thread MySQL test is not written yet (see below) |
-| P3 | Signature compared with `String.equals` | **TESTED** | `SecretComparisonTest` (5 cases: equal, same-length differ, different length, null either side, case) | `SecretComparison.constantTimeEquals` via `MessageDigest.isEqual`, used at `RazorpayAdapter:170`, `RazorpayAdapter:268`, `payout/RazorpayRouteService:552` | Constant-time on equal-length input; length is still observable, which every HMAC comparison shares | Other `equals` hits in the same files are placeholder-key checks (`DEFAULT_SECRET_PLACEHOLDER.equals(...)`), not signature material — left alone |
-| P4 | `@Retryable(retryFor = Exception.class)` retried after the gateway had answered | **TESTED** | `PaymentServiceTest.createPaymentOrderDoesNotRetryAfterTheGatewaySucceeded` (fails on HEAD: 3 orders, passes after: 1) | Removed the method-level `@Retryable`; the gateway call is retried up to 3 times and every attempt reuses the same `orderId`, so a retry cannot orphan a second order | Loses the framework's exponential backoff for this method; the inline retry is fixed-delay (100 ms × attempt) and only 3 attempts | A gateway that ignores the re-used order reference could still create two orders; neither adapter does that, which is **READ**, not tested against the live API |
+### Backend
 
-Default-build guard for the booking row lock (Gap 1): `BookingLifecycleLockingTest` (8 methods) passes with
-`findByIdWithLock` and **fails 8/8** when `loadBookingWithLock` is reverted to `findById` — both runs quoted in the
-session log.
-
-CI: `backend-ci.yml` gains a `Run MySQL-only tests` step (`mvn -B verify -Pmysql-tests -Djacoco.skip=true`) using
-the same `mysql:8.4` service and credentials. **UNVERIFIED** — the workflow has not been executed here; only its
-YAML and the profile it selects were checked.
-
-Frontend callers of `POST /api/v1/payments/intent`: all four send the session price —
-`BookingFlowPage.jsx:181` and `:264` (`session.priceAmount`), `LearnerSessionsPage.jsx:1197`
-(`booking.session.priceAmount`), `RequestPaymentModal.jsx:54` (`sessions/{id}.priceAmount`). No mismatch found, so no
-product question was raised.
-
-### Phase 1 follow-up — MySQL concurrency tests (written and run)
-
-The fixtures of `BookingConcurrencyTest` were extracted unchanged into `BookingConcurrencyTestSupport`; the H2 class
-is now a thin subclass with the same properties and tag (4/4 still green), and `BookingConcurrencyMySqlTest` runs the
-same races against MySQL 8.0 with 3 rounds instead of 8 and explicit row cleanup.
-
-| Test | Local MySQL 8.0 | Lock reverted to `findById` |
+| Run | Command | Result |
 |---|---|---|
-| `simultaneousLearnerAndMentorConfirmation_recordsBothAndPaysOnce` | PASS | **FAIL** (round 0: booking not COMPLETED) |
-| `simultaneousAccepts_debitTheWalletExactlyOnce` | PASS | still PASS — **DISPROVED**: the single debit is guaranteed by the escrow/payment status check, not by the booking lock |
-| `simultaneousEscrowRelease_paysMentorExactlyOnce` | PASS | still PASS — same reason (payment row lock) |
-| `simultaneousCancelAndAccept_leaveOneConsistentOutcome` | PASS | still PASS |
-| `PaymentIntentConcurrencyMySqlTest.simultaneousIntentsCannotReplaceAnEscrowedPayment` | PASS (both intents rejected, one payment row, link unchanged) | still PASS — **DISPROVED**: the settled-status guard does the work, not the lock |
+| Full | `mvn -B verify` | **BUILD FAILURE** — 894 tests, **1 failure**, 4 skipped, 14:59 min |
+| Excluding the known failure | `mvn -B verify -Dtest='!BookingLifecycleIntegrationTest#givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes' -Dsurefire.failIfNoSpecifiedTests=false` | **BUILD SUCCESS** — 893 tests, 0 failures, 4 skipped, 14:08 min |
+| After the PART 2 fix (M-01) | `mvn -B verify` | **BUILD SUCCESS** — 894 tests, **0 failures**, 4 skipped, 07:18 min; "All coverage checks have been met", Checkstyle 80 / PMD 455 still report-only |
+| After PART 1 (REL-01, REL-02) | `mvn -B verify` | **BUILD SUCCESS** — **904 tests, 0 failures**, 4 skipped (10 new reliability tests) |
+| After PART 3 (SEC-01) | `mvn -B verify` | **BUILD SUCCESS** — **907 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 still report-only |
+| After PART 4 (PERF-01) | `mvn -B verify` | **BUILD SUCCESS** — **910 tests, 0 failures**, 4 skipped; coverage gate met, Checkstyle 81 / PMD 458 unchanged |
+| After PART 5 (MAINT-01/02) | `mvn -B verify` | **BUILD SUCCESS** — **910 tests, 0 failures**, 4 skipped; coverage gate met |
 
-Whole tagged selection locally: **19 tests, 0 failures** (4 booking races, 5 payment-intent runs incl. the four
-inherited races, 1 schema validation, 6 price range, 3 query count).
+The single failure was `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes`
+— pre-existing, in application code, and **it is why CI was red on `main` before any
+of this work**. It is fixed in PART 2 as `M-01`.
 
-The two DISPROVED rows matter: only the confirmation race proves the booking lock on MySQL. The other two scenarios
-are protected by row-level payment checks, so the lock there is defence in depth rather than the load-bearing fix.
+Coverage from `backend/target/site/jacoco/jacoco.csv` (last run):
 
-### P4 follow-up — idempotency keys
+| Counter | Covered / total | Ratio | Gate |
+|---|---|---|---|
+| Lines | 8 072 / 14 261 | **56.60 %** | `LINE COVEREDRATIO ≥ 0.40` — **passing** |
+| Branches | 2 741 / 6 597 | 41.55 % | none |
 
-`StripeAdapter` used the static `PaymentIntent.create(params)` with **no** idempotency key, so a retry after a lost
-response could create a second remote intent. It now passes `RequestOptions` with the internal order reference as the
-key (`StripeAdapter.idempotencyOptions`). TESTED in `StripeAdapterTest.createOrderBuildsCorrectPaymentIntentRequestShape`
-(the request options carry the key) and in
-`PaymentServiceTest.gatewayRetriesReuseTheSameOrderReference` (3 attempts, 1 distinct order
-reference). What Stripe does server-side with that key is **UNVERIFIED** — no live keys here.
+Static analysis at `verify` (both report-only, `failOnViolation=false`):
+Checkstyle **80** violations, PMD **455**. `dependency-check-maven` is declared but
+bound to no phase, so it never runs in a normal build; `security-scan.yml` runs it
+weekly instead.
 
-`RazorpayAdapter` uses `razorpayClient.orders.create(JSONObject)`; razorpay-java 1.4.10 exposes no idempotency-key
-parameter on that call, and Razorpay's idempotency is an HTTP header. **UNVERIFIED** whether the SDK sends one.
+### Frontend
 
-### P4 follow-up — lock hold time
+| Command | Result |
+|---|---|
+| `npm run lint` | exit 0 |
+| `npm run test:coverage` | exit 0 — 47 files / 397 tests; statements 59.41 %, branches 47.61 %, functions 52.39 %, lines **62.50 %** (ratchet 59/47/52/62) |
+| `npm run build` | exit 0 — `✓ built in 16.44s` |
 
-`createPaymentOrder` now holds the booking row lock across up to three gateway attempts with 100/200 ms sleeps.
-Stripe's documented defaults are 30 s connect / 80 s read (**READ**, not measured here), so the worst case is
-3 × 110 s + 0.3 s ≈ **330 s** of lock hold with one pool connection each. `render.yaml` sets
-`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=5`, so five concurrent intents on one booking can occupy the whole pool
-for minutes. Razorpay's client timeouts are configurable only through its own HTTP client and are **UNVERIFIED**.
-Recommendation to be agreed: move the gateway call outside the transaction (create the order, then open a short
-transaction to re-check and link) rather than shortening timeouts.
+### Test inventory (measured, not estimated)
 
-### Dead `.broken` test files
+| Fact | Value | Command |
+|---|---|---|
+| Backend test source files | 85 (83 contain `@Test`/`@ParameterizedTest`) | `find backend/src/test -name "*.java" \| wc -l` |
+| `@Test` methods | 890 | `grep -rho "@Test\b" backend/src/test \| wc -l` |
+| `@ParameterizedTest` methods | 6 | `grep -rho "@ParameterizedTest" backend/src/test \| wc -l` |
+| Classes pinning `jdbc:h2` | 21 | `grep -rl "jdbc:h2" backend/src/test \| wc -l` |
+| Classes with `@SpringBootTest` | 23 | `grep -rl "@SpringBootTest" backend/src/test \| wc -l` |
+| Classes tagged `@Tag("mysql")` | 3 | `grep -rl '@Tag("mysql")' backend/src/test \| wc -l` |
+| Frontend test/spec files | 60 | `find frontend/src frontend/e2e \( -name "*.test.*" -o -name "*.spec.js" \) \| wc -l` |
 
-`*.broken` is listed in `.gitignore`, so these files are **untracked and invisible to git**: deleting one is
-unrecoverable from history. That is why the earlier "remove dead .broken test files" commit could not exist. Six
-remain; all six are pre-rename snapshots whose packages are still `com.skillswap.*`, which no longer exists (the
-project package is `com.mentorly`), so none of them compiles today:
-`RefreshTokenSessionCleanupServiceTest`, `BookingControllerServiceTest`, `BookingPaymentWalletE2ETest`,
-`PaymentControllerServiceTest`, `BookingChatWebSocketHandlerTest`, `DirectChatWebSocketHandlerTest`.
+> **Corrections to the brief:** it states 316 main Java files, 66 backend test files
+> with 813 test methods, and 58 frontend test/e2e files. Measured: **85** backend
+> test files with **890** `@Test` + 6 parameterized methods, and **60** frontend
+> test/spec files. The runtime case count is 894 because parameterized methods
+> expand.
 
-The two chat handler tests go away with the P9 cleanup. Of the other four, `BookingControllerServiceTest` targets
-`BookingControllerService`, which no longer exists (superseded by `BookingLifecycleService`), so it is not worth
-restoring; the remaining three duplicate behaviour that current tests already cover
-(`PaymentControllerIntegrationTest`, `RefreshTokenRotationIntegrationTest`/`AuthServiceTest`, and the booking
-integration tests), so none is worth restoring as-is.
+## PART 0 — shared test infrastructure
 
-### Known flaky test
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| T-00 | No agreed way to run MySQL-only tests; `@Tag("mysql")` classes could never run in CI | **TESTED** on local MySQL 8.0: the exact CI selection ran and passed (`Tests run: 7, Failures: 0, Errors: 0`) | Documented and implemented the tag `mysql` + `mysql-tests` profile route in `docs/TESTING.md`; added a `Run MySQL-only tests` step that executes the two self-contained tagged classes against the existing `mysql:8.4` service container | No Testcontainers: new dependency, needs Docker (absent), and CI already has a MySQL service | The workflow step itself has **never executed** (UNVERIFIED) and CI's server is 8.4 vs the tested 8.0. `MentorSearchQueryCountMySqlTest` stays local-only because it asserts against the 22k-row perf seed |
+| T-01 | CI pays for a MySQL + Redis service container while no default test touches MySQL | **READ** (21 of 23 Spring tests pin H2; the other 3 are the tagged ones) | Covered by the T-00 step; the container is now actually queried | Adds ~1 min to `backend-ci` | Effect UNVERIFIED until the workflow runs |
+| T-02 | No written record of what "green" means | TESTED | This file + `docs/TESTING.md` | — | Counts drift; re-measure per part |
+| T-03 | No end-to-end checklist for the money and mentoring flows | READ | `docs/SMOKE_TEST.md` | Manual, not automated | Must be executed by hand; not run here |
+| T-04 | PART 4.1 premise: mentor search runs 4 queries per mentor (N+1) | **DISPROVED on the statement-count axis** (TESTED): `MentorSearchQueryCountMySqlTest` passes — `[perf] search size=20 statements=6, size=50 statements=6` | No change made | — | A constant statement count does not prove the payload is correct; PART 4 must still run the golden equivalence test and re-read `scoreMentor` before touching it |
 
-`frontend/src/modules/messages/MessageAppNewChat.test.jsx` failed once in the full 47-file run during Phase 1
-("selecting a user creates the conversation … even when the follow-up list refresh is stale", 38 s, `AggregateError`)
-and passes **5/5** when run alone (and 47/47 in the final full run). Baseline was 47/47. It is load/timing sensitive, not fixed in this phase.
+## PART 1 — reliability
 
-### Other baseline observations (for later phases, nothing changed)
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| REL-01 | Every `@Scheduled` job dies on any database without MySQL advisory locks. `SchedulerLockService` runs `SELECT GET_LOCK(?, 0)` unconditionally, so on the H2 dev profile and in every `@SpringBootTest` it throws, the scheduler logs "Unexpected error occurred in scheduled task" each cycle, and the booking promotion, completion escalation and purges never run | **TESTED** — first failing test: `SchedulerLockServiceNonMySqlTest` (plain H2 pool, no alias) → 3 errors, `IllegalStateException: Could not acquire scheduler lock 'booking-lifecycle-promote'` caused by `Function "GET_LOCK" not found`. The same stack trace was already visible in every full `mvn verify` run | `SchedulerLockService` now falls back to a per-JVM `ReentrantLock` when the database rejects `GET_LOCK` as an unknown function, and caches that decision. A connectivity/permission failure is explicitly **not** treated as a missing function, so a broken MySQL deployment still fails loudly instead of silently running every job on every replica | One extra failing query on the first run against a non-MySQL database, then a warning once per process. The in-process lock is only correct for a single instance, which is exactly the H2 dev/test case | The MySQL path is unchanged and still covered by the alias-based `SchedulerLockServiceH2IntegrationTest` plus the tagged MySQL 8 test. Live multi-replica behaviour remains UNVERIFIED |
+| REL-02 | Notifications are pushed to the WebSocket/STOMP transports inside the caller's transaction. A rolled-back booking, payment or dispute therefore still told both parties it happened, and a client that refetched on the push could read pre-commit state | **TESTED** — first failing tests: `NotificationAfterCommitTest.thePushWaitsForTheCommit` and `aRolledBackTransactionNeverPushes` (both `Never wanted here: webSocketHandler.broadcastToUser`) | `NotificationService` now registers the push as a transaction synchronization and delivers in `afterCommit`; callers without a transaction still get an immediate push. Failing pushes are logged rather than propagated, matching the existing STOMP rule | Delivery is now coupled to commit, so a very long transaction delays the realtime alert by its duration | Email delivery still runs inside the transaction (unchanged). Multi-transport ordering between the legacy handler and STOMP is unchanged |
 
-- **7 dead test files** exist with a `.broken` suffix, so they are never compiled:
-  `AuthServiceTest.java.broken`, `RefreshTokenSessionCleanupServiceTest.java.broken`,
-  `BookingControllerServiceTest.java.broken`, `BookingChatWebSocketHandlerTest.java.broken`,
-  `DirectChatWebSocketHandlerTest.java.broken`, `BookingPaymentWalletE2ETest.java.broken`,
-  `PaymentControllerServiceTest.java.broken`. Several shadow real test classes of the
-  same name. I have not deleted them (deleting files needs your approval).
-- The three `@Tag("mysql")` classes were run locally in an earlier session and pass
-  against MySQL 8.0 (`mentorly_perf` schema); they have **not** been run against
-  `mysql:8.4`, which is what CI uses.
+## PART 2 — money correctness
+
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| M-01 | `bookings.payment_status` was never written after its `PENDING` default, so a booking with money already in escrow still reported `PENDING` to `GET /api/v1/bookings` — and to the two gates that read that column (`Booking.isApprovedForJoin()`, the live-session join check) | **TESTED** — first failing check: `BookingLifecycleIntegrationTest.givenAcceptedBookingWithEscrow_whenLearnerListsBookings_thenPaymentSerializes` → `JSON path "$.data.content[0].paymentStatus" expected:<ESCROWED> but was:<PENDING>`. Cause confirmed by search: no `setPaymentStatus` call existed anywhere in `backend/src/main` | Mirror `payments.status` onto the booking at every money transition: `holdEscrowForAcceptedBooking`, `releaseEscrowForCompletedBooking` and `refundEscrowForCancelledBooking` in `BookingLifecycleService`; order creation, gateway verify (both outcomes), refund, cancellation refund and the admin status override in `PaymentService` (via the new `BookingRepository.findFirstByPaymentId`). The already-linked hold path stays a pure read | One extra booking UPDATE per money transition; `holdEscrow…` still deliberately writes nothing when a payment row already exists (two unit tests pin that) | Bookings written **before** this change keep a stale `PENDING` until their payment next changes — no backfill migration was added (it would consume V83 and nothing asks for one). Live gateway flows remain UNVERIFIED |
+
+## PART 3 — security
+
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| SEC-01 | The rate limiter keeps one counter per `path::clientIp` in a `ConcurrentHashMap` and never removes any of them, so the map grows for the life of the process. `/api/v1/search/**` is reachable anonymously, so a flood of distinct source addresses inflates it until the heap is gone — the rate limiter becomes the way to take the API down | **TESTED** — first failing tests: `EndpointRateLimitFilterRetentionTest.expiredClientWindowsAreReclaimed` (`still tracking 5001`) and `theWindowStoreIsBoundedUnderAFloodOfDistinctClients` (`it holds 12000`) | Expired windows (older than the one-minute window) are swept once the map is large, at most once a second so a flood cannot turn every request into an O(n) walk. A hard cap bounds memory if a flood of distinct clients still pushes past it | Sweeping is lazy: memory peaks at the cap (10 000 windows) before it is reclaimed. Above the cap the windows are cleared, so per-client limiting stops applying during such a flood — bounded memory was chosen over unbounded limiting | The counters are per-JVM, so N replicas multiply the effective limit by N. A shared (Redis) store is the real fix and was not attempted |
+| SEC-02 | _Candidate:_ cookie-authenticated state changes without CSRF protection (`csrf().disable()`) | **DISPROVED** (READ): `JwtAuthenticationFilter.isCookieOriginTrusted` only honours the `access_token` cookie when `Origin` (or, for state-changing methods, `Referer`) matches an allowed origin, rejects the `null` origin literal, and demands proof of origin on POST/PUT/PATCH/DELETE. `JwtAuthenticationFilterCookieOriginTest` pins all of it | No change | — | Bearer-token requests are unaffected by design |
+| SEC-03 | _Candidate:_ self-service privilege escalation via `PUT /api/v1/users/me/role` | **DISPROVED** (READ): `UserController.updateRole` rejects `UserRole.ADMIN` outright and clears mentor verification on a downgrade | No change | — | An admin can still change roles through the admin surface, which is intended |
+
+## PART 4 — performance
+
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| PERF-01 | Broadcast audience resolution hydrated whole `User` entities only to read their ids: `findAll()` for the "all users" scope (the entire users table, every column, in the persistence context), and the full-entity query for every role / verification / skill scope | **TESTED** — first failing tests: `AdminNotificationAudienceTest` (3/3 red: `expected: <[11, 12, 13]> but was: <[]>` because the id queries were never used) | Added id projections to `UserRepository` (`findEnabledUserIds`, `…ByRoleDesc`, `…ByRoleAndMentorVerified`, `…ByRoleAndSkill`, `…ByIdIn`) and switched `resolveAudience` to collect ids. Audience order on the role queries is preserved with the same `lastActiveAt DESC` ordering | One extra repository method per scope; `SESSION_PARTICIPANTS` and `VERIFICATION_REQUESTS` still walk their (bounded) entities because they filter on the related row | **No wall-clock benchmark was run.** The measured fact is the work removed: the audience no longer loads user rows at all — it reads ids. Payload/throughput numbers are UNVERIFIED. `SKILLS` matching still uses `LIKE '%…%'`, which cannot use an index |
+| PERF-02 | _Premise from the brief:_ mentor search runs 4 queries per mentor on page 1 (N+1) | **DISPROVED** (TESTED, see T-04): `MentorSearchQueryCountMySqlTest` passes with a constant statement count — `[perf] search size=20 statements=6, size=50 statements=6` | No change | — | Statement count is not row count: the 22k-row seed shows constant statements, but response-time and payload were not measured |
+
+## PART 5 — maintainability
+
+| ID | Problem | Evidence | Fix | Trade-off | Remains |
+|---|---|---|---|---|---|
+| MAINT-01 | 86 classes opened with a placeholder Javadoc (`Encapsulates admin setting.`, `Encapsulates booking business logic.`) that restated the class name. In several files it sat on top of the real Javadoc, so the first thing a reader (or an IDE tooltip) showed was noise, and genuine documentation started one paragraph later | **TESTED (count)** — 86 classes matched `/\*\*\n \* Encapsulates …\.\n \*/` before; **0** after. `mvn -DskipTests compile` clean, full suite green after the removal | Removed the 84 single-line placeholder blocks outright; the two that were the opening line of a real Javadoc (`StompWebSocketConfig`, `FavoriteMentorService`) were rewritten into actual summaries | None — comments only, no code touched. 252 deleted lines across 84 files makes this diff noisy to review | No automated guard stops the pattern from returning; a source-hygiene check would be the follow-up |
+| MAINT-02 | `docs/PRODUCTION_READINESS_GAP_ANALYSIS.md` claimed "Flyway migrations (V1-V15)" (83 files, `V1` … `V82`) and "simulated gateway adapters" (Razorpay and Stripe adapters are real; only the tests mock them) | **READ** — the two claims contradicted `backend/src/main/resources/db/migration/` and `payment/RazorpayAdapter.java` / `StripeAdapter.java` | Corrected both claims | — | The rest of that document was not re-audited line by line |
+| MAINT-03 | _Candidate:_ the 10 % platform fee is duplicated in the admin payout path | **DISPROVED** (READ): `PlatformFee` owns the arithmetic and both `BookingLifecycleService.releaseEscrowForCompletedBooking` and `AdminService.releasePayment` read `app.booking.platform-fee-percent` with `PlatformFee.DEFAULT_PERCENT` as the fallback. No hardcoded `0.10` remains in the money code | No change | — | A configured value different from 10 % is not covered by an integration test |
+
+## Still UNVERIFIED or open
+
+| Item | Why |
+|---|---|
+| Docker builds of every Dockerfile | `docker` is not installed on this machine |
+| `docker compose up` (incl. `mysql:8.4` auth-plugin flag) | `docker compose` is not installed |
+| `@Tag("mysql")` suites passing on **MySQL 8.4** | tested only against the local **8.0** server |
+| The new `Run MySQL-only tests` CI step | GitHub Actions cannot be run locally |
+| Render `autoDeploy` default | external platform, not checked against Render docs |
+| Live Razorpay / Stripe calls, webhook delivery | no live keys; tests use mocks |
+| Production MySQL version | not observable from here |

@@ -18,9 +18,6 @@ import java.util.stream.Collectors;
  * (existing {@link AdminSetting} entity) — no schema change required. Values
  * are stored as strings; boolean/number coercion happens at read time.
  */
-/**
- * Encapsulates platform settings catalog.
- */
 public final class PlatformSettingsCatalog {
 
     private PlatformSettingsCatalog() {

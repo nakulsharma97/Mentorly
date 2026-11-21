@@ -20,9 +20,6 @@ import java.util.Map;
  * Uses the same {@code ApiResponse} error format as {@code GlobalExceptionHandler}
  * so all error responses are structurally consistent across the entire API.
  */
-/**
- * Encapsulates service global exception.
- */
 @RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class ServiceGlobalExceptionHandler {

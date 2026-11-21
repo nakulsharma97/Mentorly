@@ -31,9 +31,6 @@ import java.util.List;
  * The setting is cached for up to 30 seconds to avoid querying the
  * database on every single request.
  */
-/**
- * Encapsulates maintenance mode filter.
- */
 @Slf4j
 @Component
 public class MaintenanceModeFilter extends OncePerRequestFilter {

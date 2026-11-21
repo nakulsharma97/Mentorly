@@ -1,0 +1,1 @@
+function e(e,t={}){let{freeLabel:n=`FREE`,decimals:r=0}=t||{};if(e==null)return n;let i=Number(e);return!Number.isFinite(i)||i<=0?n:`₹${i.toLocaleString(`en-IN`,{minimumFractionDigits:0,maximumFractionDigits:r})}`}function t(e){if(e==null)return!0;let t=Number(e);return!Number.isFinite(t)||t<=0}export{t as n,e as t};

@@ -2,9 +2,6 @@ package com.mentorly.monitoring;
 
 import java.util.List;
 
-/**
- * Encapsulates monitoring dtos.
- */
 public final class MonitoringDtos {
 
     private MonitoringDtos() {

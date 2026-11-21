@@ -21,9 +21,6 @@ import java.time.OffsetDateTime;
 import java.util.Map;
 
 
-/**
- * Encapsulates payment.
- */
 @Getter
 @Setter
 @NoArgsConstructor

@@ -21,9 +21,6 @@ import org.springframework.stereotype.Component;
  * {@link HttpServletRequest#getRemoteAddr()} is used, so a client can never
  * spoof its rate-limit identity.
  */
-/**
- * Encapsulates client ip resolver.
- */
 @Component
 public class ClientIpResolver {
 

@@ -12,9 +12,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates admin notif preference.
- */
 @Getter
 @Setter
 @Entity

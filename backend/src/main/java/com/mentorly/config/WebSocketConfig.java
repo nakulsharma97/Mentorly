@@ -13,9 +13,6 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 import java.util.Arrays;
 import java.util.List;
 
-/**
- * Encapsulates web socket.
- */
 @Configuration
 @EnableWebSocket
 @RequiredArgsConstructor

@@ -16,9 +16,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates user report.
- */
 @Getter
 @Setter
 @Entity

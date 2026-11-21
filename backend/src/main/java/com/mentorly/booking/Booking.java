@@ -22,9 +22,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates booking.
- */
 @Getter
 @Setter
 @Entity

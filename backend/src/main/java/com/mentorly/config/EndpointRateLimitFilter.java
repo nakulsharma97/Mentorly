@@ -16,19 +16,45 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Encapsulates endpoint rate limit filter.
- */
 @Slf4j
 @Component
 public class EndpointRateLimitFilter extends OncePerRequestFilter {
 
     private static final long ONE_MINUTE_MS = 60_000L;
 
+    /**
+     * The window store is swept only once it holds this many entries, so the
+     * common case never walks the map.
+     */
+    private static final int PURGE_THRESHOLD = 1_024;
+
+    /** Minimum time between two sweeps, so a flood cannot turn each request into an O(n) walk. */
+    private static final long SWEEP_INTERVAL_MS = 1_000L;
+
+    /**
+     * Hard cap on retained windows. Beyond it, per-client windows stop being
+     * meaningful (a flood of distinct addresses), so memory is bounded instead.
+     */
+    private static final int MAX_TRACKED_WINDOWS = 10_000;
+
     private final ClientIpResolver clientIpResolver;
 
+    /** Injectable time source so window rollover can be tested without sleeping. */
+    private final java.util.function.LongSupplier clock;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public EndpointRateLimitFilter(ClientIpResolver clientIpResolver) {
+        this(clientIpResolver, System::currentTimeMillis);
+    }
+
+    EndpointRateLimitFilter(ClientIpResolver clientIpResolver, java.util.function.LongSupplier clock) {
         this.clientIpResolver = clientIpResolver;
+        this.clock = clock;
+    }
+
+    /** Number of retained client windows — a test hook for the retention bound. */
+    int trackedWindows() {
+        return counters.size();
     }
 
     @Value("${app.rate-limit.auth.max-per-minute:25}")
@@ -45,6 +71,9 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
 
     private final Map<String, WindowCounter> counters = new ConcurrentHashMap<>();
 
+    private final java.util.concurrent.atomic.AtomicLong lastSweepMs =
+            new java.util.concurrent.atomic.AtomicLong();
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
             HttpServletResponse response,
@@ -60,7 +89,8 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
         }
 
         String key = buildRateLimitKey(path, request);
-        long now = Instant.now().toEpochMilli();
+        long now = clock.getAsLong();
+        evictStaleWindows(now);
 
         WindowCounter counter = counters.compute(key, (k, existing) -> {
             if (existing == null || now - existing.windowStartMs >= ONE_MINUTE_MS) {
@@ -106,6 +136,44 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
             return apiWriteMaxPerMinute;
         }
         return -1;
+    }
+
+    /**
+     * Keeps the window store bounded.
+     *
+     * <p>One counter is kept per {@code path::clientIp} and nothing used to remove
+     * them, so every client that ever touched a limited endpoint stayed in the map
+     * for the life of the process — remotely triggerable without credentials via
+     * {@code /api/v1/search/**} and enough distinct source addresses, which turned
+     * the rate limiter itself into a way to exhaust the heap.
+     *
+     * <p>A window that started more than a minute ago can never be consulted
+     * again, so it is dropped. Sweeping only happens once the map is large (and at
+     * most once a second), so normal traffic never pays for it. If a flood of
+     * distinct clients still pushes past the hard cap, the windows are cleared: at
+     * that point per-client limiting is meaningless and bounded memory wins.
+     */
+    private void evictStaleWindows(long now) {
+        int size = counters.size();
+        if (size < PURGE_THRESHOLD) {
+            return;
+        }
+
+        boolean overCap = size > MAX_TRACKED_WINDOWS;
+        if (!overCap && now - lastSweepMs.get() < SWEEP_INTERVAL_MS) {
+            return;
+        }
+        if (!overCap) {
+            lastSweepMs.set(now);
+        }
+
+        counters.entrySet().removeIf(entry -> now - entry.getValue().windowStartMs >= ONE_MINUTE_MS);
+
+        if (counters.size() > MAX_TRACKED_WINDOWS) {
+            log.warn("rate_limit_window_store_saturated size={} — clearing retained windows",
+                    counters.size());
+            counters.clear();
+        }
     }
 
     private String buildRateLimitKey(String path, HttpServletRequest request) {

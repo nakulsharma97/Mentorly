@@ -17,9 +17,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates session waitlist.
- */
 @Getter
 @Setter
 @Entity

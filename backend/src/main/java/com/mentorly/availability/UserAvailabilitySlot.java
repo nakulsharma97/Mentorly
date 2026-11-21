@@ -14,9 +14,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates user availability slot.
- */
 @Getter
 @Setter
 @Entity

@@ -1,0 +1,24 @@
+.landing-stats-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;margin-top:18px}
+.landing-stat-card{border-radius:22px;padding:20px;min-height:140px;display:flex;flex-direction:column;align-items:flex-start}
+
+/* Cards reuse the shared feature-card icon chip; label + value stack beneath it
+   so every tile reads the same regardless of how the label wraps. */
+.landing-stat-card .landing-stat-label{margin:14px 0 0;flex:0 0 auto;color:var(--lp-muted);font-size:.78rem;font-weight:800;letter-spacing:.02em;line-height:1.4}
+.landing-stat-card .landing-stat-value{margin:4px 0 0;flex:0 0 auto;color:var(--lp-ink);font-family:'Sora','Manrope',sans-serif;font-size:1.75rem;font-weight:800;line-height:1.15;letter-spacing:-.02em}
+@media (max-width:1020px){.landing-stats-grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:720px){.landing-stats-grid{grid-template-columns:1fr}}
+
+/* Staggered fade-in animation for stat cards (replaces framer-motion) */
+@keyframes statFadeIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.landing-stat-animate {
+  opacity: 0;
+  animation: statFadeIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.landing-stat-animate:hover {
+  transform: translateY(-6px);
+  box-shadow: 0 28px 70px rgba(16,32,29,0.15);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}

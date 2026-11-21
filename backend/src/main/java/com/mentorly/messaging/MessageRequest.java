@@ -17,9 +17,6 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Encapsulates message request.
- */
 @Getter
 @Setter
 @Entity
