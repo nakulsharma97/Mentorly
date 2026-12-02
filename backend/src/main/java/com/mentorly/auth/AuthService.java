@@ -3,6 +3,7 @@ package com.mentorly.auth;
 import com.mentorly.common.ApiClientException;
 import com.mentorly.common.AuditLogService;
 import com.mentorly.common.UsernameRules;
+import com.mentorly.notification.EmailNotificationService;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
@@ -87,6 +88,10 @@ public class AuthService {
     private final AccountLoginThrottle accountLoginThrottle;
     private final AuditLogService auditLogService;
     private final org.springframework.transaction.PlatformTransactionManager transactionManager;
+    private final EmailNotificationService emailNotificationService;
+
+    @org.springframework.beans.factory.annotation.Value("${app.frontend-base-url:http://localhost:5174}")
+    private String frontendBaseUrl;
 
     /**
      * Throwaway bcrypt hash used to equalise the response time of an unknown
@@ -888,8 +893,17 @@ public class AuthService {
         user.setPasswordResetTokenExpiry(OffsetDateTime.now().plusHours(1));
         userRepository.save(user);
 
-        LOG.info("Password reset token generated for email={} tokenPrefix={}", normalizedEmail,
-                resetToken.substring(0, 6));
+        String baseUrl = frontendBaseUrl == null || frontendBaseUrl.isBlank()
+                ? "http://localhost:5174"
+                : frontendBaseUrl.trim().replaceAll("/+$", "");
+        String resetLink = baseUrl + "/reset-password?token="
+                + java.net.URLEncoder.encode(resetToken, StandardCharsets.UTF_8);
+        emailNotificationService.sendRawEmail(
+                normalizedEmail,
+                "Reset your Mentorly password",
+                "Reset your password using this link (valid for 1 hour):\n" + resetLink);
+
+        LOG.info("Password reset email sent for email={}", normalizedEmail);
         incrementCounter("auth.forgot_password.success");
     }
 

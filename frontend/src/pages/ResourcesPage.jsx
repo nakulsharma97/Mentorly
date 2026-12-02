@@ -19,7 +19,6 @@ const formatDuration = (start, end) => {
 export default function ResourcesPage() {
   const navigate = useNavigate();
   const [sessions, setSessions] = useState([]);
-  const [sessionPackages, setSessionPackages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchText, setSearchText] = useState('');
 
@@ -28,10 +27,7 @@ export default function ResourcesPage() {
 
     const load = async () => {
       setLoading(true);
-      const responses = await Promise.allSettled([
-        client.get('/api/v1/sessions'),
-        client.get('/api/v1/session-packages')
-      ]);
+      const responses = await Promise.allSettled([client.get('/api/v1/sessions')]);
 
       if (!isMounted) {
         return;
@@ -48,7 +44,6 @@ export default function ResourcesPage() {
       };
 
       setSessions(getData(0, []));
-      setSessionPackages(getData(1, []));
       setLoading(false);
     };
 
@@ -82,15 +77,7 @@ export default function ResourcesPage() {
     return base.slice(0, 6);
   }, [q, sessions]);
 
-  const packages = useMemo(() => {
-    const base = sessionPackages.filter((pkg) => {
-      if (!q) return true;
-      return String(pkg?.title || '').toLowerCase().includes(q);
-    });
-    return base.slice(0, 3);
-  }, [q, sessionPackages]);
-
-  const hasAnything = catalog.length > 0 || liveSessions.length > 0 || packages.length > 0;
+  const hasAnything = catalog.length > 0 || liveSessions.length > 0;
 
   return (
     <div className="min-h-screen bg-surface text-on-surface pb-24 md:pb-0">
@@ -233,33 +220,6 @@ export default function ResourcesPage() {
               </section>
             )}
 
-            {packages.length > 0 && (
-              <section className="space-y-6">
-                <h2 className="flex items-center gap-3 text-2xl font-bold">
-                  <span className="h-2 w-2 rounded-full bg-primary" />Session Packages
-                </h2>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-                  {packages.map((pkg) => (
-                    <button
-                      key={pkg.id}
-                      type="button"
-                      className="flex items-center gap-4 rounded-2xl bg-surface-container-low p-5 text-left transition-all hover:shadow-md active:scale-95"
-                      onClick={() => navigate('/sessions')}
-                    >
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-surface-container-lowest text-primary">
-                        <span className="material-symbols-outlined">folder_open</span>
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate font-bold">{String(pkg?.title || 'Package').trim()}</p>
-                        <p className="text-xs text-on-surface-variant">
-                          {pkg?.sessionCount || 0} sessions{pkg?.discountPercent ? ` · ${pkg.discountPercent}% off` : ''}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
           </>
         )}
       </main>

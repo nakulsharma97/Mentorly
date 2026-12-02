@@ -1,5 +1,6 @@
 package com.mentorly.verification;
 
+import static org.mockito.ArgumentMatchers.anyInt;
 import com.mentorly.config.EndpointRateLimitFilter;
 import com.mentorly.config.JwtAuthenticationFilter;
 import com.mentorly.config.MaintenanceModeFilter;
@@ -232,7 +233,7 @@ class MentorVerificationControllerTest {
     void moderationQueue_returnsPendingRequests_forAdmin() throws Exception {
         loginAs(adminUser);
 
-        when(service.moderationQueue(adminUser, MentorVerificationRequestStatus.PENDING))
+        when(service.moderationQueue(eq(adminUser), eq(MentorVerificationRequestStatus.PENDING), anyInt(), anyInt()))
                 .thenReturn(List.of(MentorVerificationDto.from(request, List.of(), List.of())));
 
         mockMvc.perform(get("/api/v1/verification/mentor/requests?status=PENDING"))

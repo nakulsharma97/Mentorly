@@ -188,24 +188,21 @@ class SecurityConfigIntegrationTest {
     }
 
     // ═══════════════════════════════════════════════════════════
-    //  /api/v1/wallet/withdraw has no role rule (investigation)
+    //  /api/v1/wallet/withdraw is mentor-only
     //
-    //  These tests pin today's behaviour, not a desired policy: SecurityConfig
-    //  has no matcher for /api/v1/wallet/**, so every authenticated role can
-    //  reach the withdrawal endpoint. WalletService is mocked to isolate the
-    //  URL rule from gateway/payout behaviour.
+    //  Withdrawals cash out earned money; learners may top up and spend but not
+    //  withdraw. WalletService is mocked to isolate the URL rule from gateway
+    //  behaviour.
     // ═══════════════════════════════════════════════════════════
 
     @Test
-    void withdrawEndpoint_allowsLearner() throws Exception {
-        when(walletService.withdraw(any(User.class), any(), any())).thenReturn(sampleEntry());
-
+    void withdrawEndpoint_rejectsLearner() throws Exception {
         mockMvc.perform(post("/api/v1/wallet/withdraw")
                         .header("Idempotency-Key", "learner-key-123")
                         .contentType(MediaType.APPLICATION_JSON)
                         .with(user(learner))
                         .content("{\"amount\":50.00,\"paymentMethod\":\"razorpay\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -239,6 +236,41 @@ class SecurityConfigIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":50.00,\"paymentMethod\":\"razorpay\"}"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // ── Payout onboarding is mentor-only (item 16) ──────
+
+    @Test
+    void payoutOnboarding_rejectsLearner() throws Exception {
+        mockMvc.perform(post("/api/v1/mentor/razorpay-payout/onboard")
+                        .with(csrf())
+                        .with(user(learner)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/mentor/razorpay-payout/status")
+                        .with(user(learner)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/mentor/connect/status")
+                        .with(user(learner)))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void payoutOnboarding_rejectsAnonymous() throws Exception {
+        mockMvc.perform(get("/api/v1/mentor/connect/status"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void payoutWebhook_staysAnonymous() throws Exception {
+        int status = mockMvc.perform(post("/api/v1/mentor/razorpay-payout/webhook")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andReturn().getResponse().getStatus();
+
+        // The signature check rejects the body; the security layer must not.
+        org.junit.jupiter.api.Assertions.assertTrue(status != 401 && status != 403,
+                "payout webhook must stay anonymous, got " + status);
     }
 
     private static WalletLedgerEntry sampleEntry() {

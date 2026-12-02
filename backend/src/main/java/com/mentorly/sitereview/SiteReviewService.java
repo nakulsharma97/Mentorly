@@ -176,12 +176,4 @@ public class SiteReviewService {
         }
         return cleaned.length() > 500 ? cleaned.substring(0, 500) : cleaned;
     }
-
-    /** Newest approved site reviews with their author eagerly fetched (public listing helper). */
-    public List<SiteReview> latestApprovedWithUser(int limit) {
-        if (limit <= 0) {
-            return List.of();
-        }
-        return siteReviewRepository.findByStatusWithUser(SiteReviewStatus.APPROVED, PageRequest.of(0, limit));
-    }
-}
+ }

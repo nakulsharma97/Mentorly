@@ -27,6 +27,8 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 
 /**
  * REST controller exposing file upload endpoints.
@@ -38,9 +40,22 @@ import java.util.UUID;
 public class FileUploadController {
 
     private static final long MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
-    private static final String UPLOAD_DIR = "uploads/chat";
+    private static final Set<String> INLINE_TYPES = Set.of(
+            "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp",
+            "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "audio/webm", "audio/flac",
+            "video/mp4", "video/webm", "video/quicktime");
+    private static final Set<String> ALLOWED_TYPES = java.util.stream.Stream.concat(
+                    INLINE_TYPES.stream(),
+                    Set.of("application/pdf", "text/plain", "text/csv", "application/json",
+                            "application/msword",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                            .stream())
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     private final StoredFileService storedFileService;
+
+    @Value("${app.files.upload-dir:uploads}")
+    private String uploadDir;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<FileUploadResponse> uploadFile(
@@ -67,8 +82,22 @@ public class FileUploadController {
 
         String originalFilename = file.getOriginalFilename() == null ? "file"
                 : file.getOriginalFilename().toLowerCase(Locale.ROOT);
-        String contentType = file.getContentType() == null ? "application/octet-stream"
-                : file.getContentType().toLowerCase(Locale.ROOT);
+        String contentType;
+        try {
+            // Compare/store only type/subtype: the declared value may carry
+            // parameters such as "; charset=utf-8", which must neither defeat the
+            // allowlist nor be persisted into the response headers.
+            MediaType declared = MediaType.parseMediaType(
+                    file.getContentType() == null ? "application/octet-stream" : file.getContentType());
+            contentType = declared.getType().toLowerCase(Locale.ROOT)
+                    + "/" + declared.getSubtype().toLowerCase(Locale.ROOT);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid declared content type");
+        }
+        if (!ALLOWED_TYPES.contains(contentType)) {
+            throw new IllegalArgumentException("File type not allowed");
+        }
+        validateMagicBytes(file, contentType);
 
         log.info("Uploading file: name={}, size={}, contentType={}, contextType={}, contextId={}",
                 originalFilename, file.getSize(), contentType, contextType, contextId);
@@ -103,9 +132,7 @@ public class FileUploadController {
 
         MediaType mediaType = resolveMediaType(storedFile.getContentType());
         boolean inline = mediaType != null
-                && (mediaType.getType().equals("image")
-                        || mediaType.getType().equals("audio")
-                        || mediaType.getType().equals("video"));
+                && INLINE_TYPES.contains(mediaType.toString());
         String disposition = inline ? "inline" : "attachment";
         // RFC 5987 encoded filename keeps non-ASCII names usable.
         String encodedName = java.net.URLEncoder.encode(storedFile.getOriginalName(),
@@ -116,6 +143,7 @@ public class FileUploadController {
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         disposition + "; filename*=UTF-8''" + encodedName)
                 .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "sandbox; default-src 'none'")
                 .body(new FileSystemResource(path.toFile()));
     }
 
@@ -133,8 +161,8 @@ public class FileUploadController {
         }
 
         try {
-            Path uploadDir = Paths.get(UPLOAD_DIR);
-            Files.createDirectories(uploadDir);
+            Path uploadDirectory = Paths.get(uploadDir, "chat");
+            Files.createDirectories(uploadDirectory);
 
             String extension = "";
             int dotIndex = originalFilename.lastIndexOf('.');
@@ -150,7 +178,7 @@ public class FileUploadController {
             // crafted filename can never inject path separators into the path.
             String sanitized = extension.replaceAll("[^a-zA-Z0-9.]", "");
             String storedName = UUID.randomUUID() + sanitized;
-            Path target = uploadDir.resolve(storedName);
+            Path target = uploadDirectory.resolve(storedName);
 
             try (InputStream inputStream = file.getInputStream()) {
                 Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
@@ -216,19 +244,43 @@ public class FileUploadController {
     }
 
     private boolean isAllowedContentType(String contentType) {
-        // SVG is never allowed — it can embed executable scripts (stored XSS).
-        if (contentType.equals("image/svg+xml") || contentType.equals("image/svg")) {
-            return false;
+        return ALLOWED_TYPES.contains(contentType);
+    }
+
+    private void validateMagicBytes(MultipartFile file, String contentType) throws IllegalArgumentException {
+        try (InputStream in = file.getInputStream()) {
+            byte[] header = in.readNBytes(16);
+            boolean image = contentType.startsWith("image/");
+            if (image) {
+                boolean jpg = header.length >= 3 && (header[0] & 0xff) == 0xff
+                        && (header[1] & 0xff) == 0xd8 && (header[2] & 0xff) == 0xff;
+                boolean png = header.length >= 8 && header[0] == (byte) 0x89 && header[1] == 'P'
+                        && header[2] == 'N' && header[3] == 'G';
+                boolean gif = header.length >= 6
+                        && ((header[0] == 'G' && header[1] == 'I' && header[2] == 'F'));
+                boolean webp = header.length >= 12 && header[0] == 'R' && header[1] == 'I'
+                        && header[2] == 'F' && header[3] == 'F'
+                        && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P';
+                boolean bmp = header.length >= 2 && header[0] == 'B' && header[1] == 'M';
+                boolean matches = switch (contentType) {
+                    case "image/jpeg" -> jpg;
+                    case "image/png" -> png;
+                    case "image/gif" -> gif;
+                    case "image/webp" -> webp;
+                    case "image/bmp" -> bmp;
+                    default -> false;
+                };
+                if (!matches) {
+                    throw new IllegalArgumentException("Image content does not match declared type");
+                }
+            } else if ("application/pdf".equals(contentType)
+                    && !(header.length >= 5 && header[0] == '%' && header[1] == 'P'
+                    && header[2] == 'D' && header[3] == 'F' && header[4] == '-')) {
+                throw new IllegalArgumentException("PDF content does not match declared type");
+            }
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("Could not read uploaded file", ex);
         }
-        return contentType.startsWith("image/")
-                || contentType.startsWith("audio/")
-                || contentType.startsWith("video/")
-                || contentType.equals("application/pdf")
-                || contentType.equals("text/plain")
-                || contentType.equals("text/csv")
-                || contentType.equals("application/json")
-                || contentType.equals("application/xml")
-                || contentType.equals("text/xml");
     }
 
     private String inferExtension(String contentType) {

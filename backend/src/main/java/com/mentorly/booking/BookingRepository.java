@@ -3,6 +3,7 @@ package com.mentorly.booking;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -18,6 +19,7 @@ import java.util.Collection;
 public interface BookingRepository extends JpaRepository<Booking, Long> {
         long countBySessionMentorId(Long mentorId);
 
+        @EntityGraph(attributePaths = {"session", "session.mentor", "learner"})
         List<Booking> findBySessionMentorId(Long mentorId);
 
         /**
@@ -25,6 +27,7 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
          * for internal aggregate callers (analytics, chat, live sessions); the
          * HTTP layer uses this Page variant.
          */
+        @EntityGraph(attributePaths = {"session", "session.mentor", "learner"})
         Page<Booking> findBySessionMentorId(Long mentorId, Pageable pageable);
 
         long countBySessionMentorIdAndBookingStatus(Long mentorId, BookingStatus status);
@@ -69,6 +72,9 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
         List<Booking> findByBookingStatusIn(Collection<BookingStatus> statuses);
 
+    /** Claimed bookings for one session — used to notify the learner of edits. */
+    List<Booking> findBySessionIdAndBookingStatusIn(Long sessionId, Collection<BookingStatus> statuses);
+
         List<Booking> findByCompletionReviewStatus(CompletionReviewStatus status);
 
         @Query("SELECT COUNT(b) FROM Booking b WHERE b.learner.id = :userId AND b.completionReviewStatus IN :statuses")
@@ -79,13 +85,15 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
         long countByMentorIdAndCompletionReviewStatusIn(@Param("mentorId") Long mentorId,
                         @Param("statuses") Collection<CompletionReviewStatus> statuses);
 
-        List<Booking> findByLearnerIdOrderByCreatedAtDesc(Long learnerId);
+            @EntityGraph(attributePaths = {"session", "session.mentor", "learner"})
+    List<Booking> findByLearnerIdOrderByCreatedAtDesc(Long learnerId);
 
         /**
          * Paginated bookings for one learner. The List overload above is kept
          * for internal aggregate callers (dashboard, tasks, analytics); the
          * HTTP layer uses this Page variant.
          */
+        @EntityGraph(attributePaths = {"session", "session.mentor", "learner"})
         Page<Booking> findByLearnerIdOrderByCreatedAtDesc(Long learnerId, Pageable pageable);
 
         long countByLearnerIdAndBookingStatus(Long learnerId, BookingStatus status);
@@ -124,6 +132,10 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
         List<Booking> findBySessionIdAndApprovedByAdminTrue(Long sessionId);
 
         java.util.Optional<Booking> findBySessionIdAndLearnerIdAndApprovedByAdminTrue(Long sessionId, Long learnerId);
+
+    /** Batch entitlement lookup: one query for a whole page of sessions. */
+    List<Booking> findByLearnerIdAndSessionIdInAndApprovedByAdminTrue(
+            Long learnerId, java.util.Collection<Long> sessionIds);
 
         long countBySessionIdAndApprovedByAdminTrue(Long sessionId);
 
@@ -211,6 +223,7 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
                 + "   OR LOWER(s.title) LIKE LOWER(CONCAT('%', :search, '%')) "
                 + "   OR (m IS NOT NULL AND LOWER(m.fullName) LIKE LOWER(CONCAT('%', :search, '%')))) "
                 + "ORDER BY COALESCE(s.endTime, b.createdAt) DESC")
+        @EntityGraph(attributePaths = {"session", "session.mentor", "learner"})
         Page<Booking> searchLearnerHistory(@Param("learnerId") Long learnerId,
                 @Param("status") BookingStatus status,
                 @Param("search") String search,

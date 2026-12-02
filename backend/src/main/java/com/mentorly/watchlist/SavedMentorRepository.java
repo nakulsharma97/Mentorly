@@ -1,5 +1,6 @@
 package com.mentorly.watchlist;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -18,6 +19,9 @@ public interface SavedMentorRepository
      * @return list of saved mentor entries
      */
     List<SavedMentor> findByLearnerId(Long learnerId);
+
+    /** Bounded page of saved mentors (a learner can bookmark hundreds). */
+    List<SavedMentor> findByLearnerId(Long learnerId, Pageable pageable);
 
     /**
      * Finds all learners who saved the given mentor.

@@ -4,7 +4,11 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.ProfileCompletionGuard;
+import com.mentorly.common.exception.ResourceNotFoundException;
+import com.mentorly.common.exception.UnauthorizedException;
+import com.mentorly.payment.dto.PaymentResponse;
 import com.mentorly.user.User;
+import com.mentorly.user.UserRole;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -27,9 +31,12 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -53,24 +60,25 @@ public class PaymentController {
      * Get payment history for the current user (paginated).
      */
     @GetMapping
-    public ApiResponse<Page<Payment>> history(
+    public ApiResponse<Page<PaymentResponse>> history(
             @AuthenticationPrincipal User currentUser,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 100)));
-        return new ApiResponse<>("Payments fetched", paymentService.getPaymentHistory(currentUser, pageable));
+        return new ApiResponse<>("Payments fetched",
+                paymentService.getPaymentHistory(currentUser, pageable).map(PaymentResponse::from));
     }
 
     /**
      * Get a specific payment by ID.
      */
     @GetMapping("/{id}")
-    public ApiResponse<Payment> getPayment(@AuthenticationPrincipal User currentUser,
+    public ApiResponse<PaymentResponse> getPayment(@AuthenticationPrincipal User currentUser,
             @PathVariable @NotNull @Min(1) Long id) {
         // Ownership validated in the service layer (learner who paid, or admin)
         // — prevents IDOR on payment records.
         Payment payment = paymentService.getPayment(id, currentUser);
-        return new ApiResponse<>("Payment fetched", payment);
+        return new ApiResponse<>("Payment fetched", PaymentResponse.from(payment));
     }
 
     /**
@@ -78,7 +86,7 @@ public class PaymentController {
      * Body can include: { "bookingId": Long, "amount": BigDecimal, "gateway": "razorpay"|"stripe" }
      */
     @PostMapping("/intent")
-    public ApiResponse<Payment> createIntent(@AuthenticationPrincipal User currentUser,
+    public ApiResponse<PaymentResponse> createIntent(@AuthenticationPrincipal User currentUser,
             @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
             @Valid @RequestBody CreatePaymentIntentRequest req) {
         profileCompletionGuard.requireProfileCompleted(currentUser,
@@ -86,20 +94,20 @@ public class PaymentController {
         String gateway = req.gateway() != null && !req.gateway().isBlank() ? req.gateway() : "razorpay";
         Payment payment = paymentService.createPaymentOrder(currentUser, idempotencyKey,
                 req.bookingId(), req.amount(), gateway);
-        return new ApiResponse<>("Payment intent created", payment);
+        return new ApiResponse<>("Payment intent created", PaymentResponse.from(payment));
     }
 
     /**
      * Verify a payment after gateway callback/redirect.
      */
     @PostMapping("/verify")
-    public ApiResponse<Payment> verifyPayment(@AuthenticationPrincipal User currentUser,
+    public ApiResponse<PaymentResponse> verifyPayment(@AuthenticationPrincipal User currentUser,
             @Valid @RequestBody VerifyPaymentRequest req) {
         // Ownership validated in the service layer — only the learner who paid
         // (or an admin) can confirm a payment.
         Payment verified = paymentVerificationService.verifyPayment(
                 req.paymentId(), req.gatewayPaymentId(), req.signature(), req.extraParams(), currentUser);
-        return new ApiResponse<>("Payment verified", verified);
+        return new ApiResponse<>("Payment verified", PaymentResponse.from(verified));
     }
 
     /**
@@ -107,16 +115,18 @@ public class PaymentController {
      * Useful for retrying after a timeout or network error.
      */
     @GetMapping("/{id}/status")
-    public ApiResponse<Payment> getPaymentStatus(@AuthenticationPrincipal User currentUser,
+    public ApiResponse<PaymentResponse> getPaymentStatus(@AuthenticationPrincipal User currentUser,
             @PathVariable @NotNull @Min(1) Long id) {
         Payment payment = paymentRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Payment not found"));
 
-        // Only the learner or admin can poll
+        // Only the learner or admin can poll. A foreign payment is an authorization
+        // failure (403), not a malformed request (400) — otherwise the client cannot
+        // tell "you may not see this" from "your request was wrong".
         boolean isLearner = payment.getLearnerId().equals(currentUser.getId());
-        boolean isAdmin = currentUser.getRole().name().equals("ADMIN");
+        boolean isAdmin = currentUser.getRole() == UserRole.ADMIN;
         if (!isLearner && !isAdmin) {
-            throw new IllegalArgumentException("Not authorized to check this payment");
+            throw new UnauthorizedException("Not authorized to check this payment");
         }
 
         // If the payment is stuck in INITIATED, try fetching from the gateway
@@ -135,20 +145,19 @@ public class PaymentController {
             }
         }
 
-        return new ApiResponse<>("Payment status fetched", payment);
+        return new ApiResponse<>("Payment status fetched", PaymentResponse.from(payment));
     }
 
     /**
      * Process a refund for a payment.
      */
     @PostMapping("/{id}/refund")
-    public ApiResponse<Payment> refundPayment(@AuthenticationPrincipal User currentUser,
+    public ApiResponse<PaymentResponse> refundPayment(@AuthenticationPrincipal User currentUser,
             @PathVariable @NotNull @Min(1) Long id,
             @Valid @RequestBody RefundPaymentRequest req) {
-        // Ownership validated in the service layer — only the learner who paid
-        // (or an admin) can refund a payment.
+        // Refund authorization is enforced in the service layer: administrators only.
         Payment refunded = paymentService.refundPayment(id, req.amount(), req.reason(), currentUser);
-        return new ApiResponse<>("Refund processed", refunded);
+        return new ApiResponse<>("Refund processed", PaymentResponse.from(refunded));
     }
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -161,7 +170,7 @@ public class PaymentController {
      * preserve the exact bytes for HMAC verification.
      */
     @PostMapping("/webhook/{gateway}")
-    public ApiResponse<Payment> handleWebhook(
+    public ApiResponse<PaymentResponse> handleWebhook(
             @PathVariable @NotBlank String gateway,
             @RequestHeader(value = "X-Webhook-Signature", required = false, defaultValue = "") String signatureHeader,
             @RequestHeader(value = "Stripe-Signature", required = false, defaultValue = "") String stripeSignatureHeader,
@@ -173,13 +182,14 @@ public class PaymentController {
         // - Stripe: Stripe-Signature
         // - Razorpay: x-razorpay-signature
         // - Others: X-Webhook-Signature
-        boolean isStripe = "stripe".equalsIgnoreCase(gateway);
-        boolean isRazorpay = "razorpay".equalsIgnoreCase(gateway);
+        String normalizedGateway = gateway.trim().toLowerCase(Locale.ROOT);
+        boolean isStripe = "stripe".equals(normalizedGateway);
+        boolean isRazorpay = "razorpay".equals(normalizedGateway);
         String effectiveSignature = isStripe ? stripeSignatureHeader
                 : isRazorpay ? razorpaySignatureHeader : signatureHeader;
 
         // Resolve the gateway adapter for this webhook
-        PaymentGateway gatewayAdapter = paymentService.resolveGateway(gateway);
+        PaymentGateway gatewayAdapter = paymentService.resolveGateway(normalizedGateway);
 
         // Verify webhook signature — reject forged events before any processing.
         // Failure surfaces as 400 (see GlobalExceptionHandler) and is logged.
@@ -207,11 +217,11 @@ public class PaymentController {
         String gatewayPaymentId = extractGatewayPaymentId(webhookPayload);
 
         LOG.info("Processing webhook: gateway={}, eventType={}, gatewayPaymentId={}",
-                gateway, eventType, gatewayPaymentId);
+                normalizedGateway, eventType, gatewayPaymentId);
 
         Payment processed = paymentVerificationService.processWebhookEvent(
-                gateway, eventType, gatewayPaymentId, webhookPayload, razorpayEventIdHeader);
-        return new ApiResponse<>("Webhook processed", processed);
+                normalizedGateway, eventType, gatewayPaymentId, webhookPayload, razorpayEventIdHeader);
+        return new ApiResponse<>("Webhook processed", PaymentResponse.from(processed));
     }
 
     /**
@@ -261,6 +271,10 @@ public class PaymentController {
             // Stripe: data.object.id
             Object objectObj = dataMap.get("object");
             if (objectObj instanceof Map<?, ?> objectMap) {
+                Object paymentIntentVal = objectMap.get("payment_intent");
+                if (paymentIntentVal instanceof String s) {
+                    return s;
+                }
                 Object idVal = objectMap.get("id");
                 if (idVal instanceof String s) {
                     return s;
@@ -305,7 +319,7 @@ public class PaymentController {
  * Immutable data carrier for refund payment request.
  */
     public record RefundPaymentRequest(
-            @NotNull @Min(1) BigDecimal amount,
+            @NotNull @DecimalMin(value = "0.01") @Digits(integer = 10, fraction = 2) BigDecimal amount,
             String reason) {
     }
 }

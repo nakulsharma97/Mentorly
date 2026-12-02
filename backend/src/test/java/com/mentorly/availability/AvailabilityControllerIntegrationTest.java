@@ -247,7 +247,7 @@ class AvailabilityControllerIntegrationTest {
                               "active": true
                             }
                             """))
-                    .andExpect(status().isBadRequest())
+                    .andExpect(status().isNotFound())
                     .andExpect(jsonPath("$.data.error").value("Availability slot not found"));
         } finally {
             SecurityContextHolder.clearContext();
@@ -397,7 +397,7 @@ class AvailabilityControllerIntegrationTest {
             when(slotRepository.findById(999L)).thenReturn(Optional.empty());
 
             mockMvc.perform(delete("/api/v1/availability/my-slots/999"))
-                    .andExpect(status().isBadRequest())
+                    .andExpect(status().isNotFound())
                     .andExpect(jsonPath("$.data.error").value("Availability slot not found"));
         } finally {
             SecurityContextHolder.clearContext();

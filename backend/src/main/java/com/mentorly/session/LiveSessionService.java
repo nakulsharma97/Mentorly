@@ -125,8 +125,10 @@ public class LiveSessionService {
         Booking booking = bookingRepository.findBySessionIdAndLearnerIdAndApprovedByAdminTrue(sessionId, learnerId)
                 .orElseThrow(() -> new UnauthorizedException("You are not approved to join this session"));
 
-        // Verify payment is complete
-        if (!booking.getPaymentStatus().isCompleted()) {
+        // Verify the booking is paid for. A paid session is normally ESCROWED (the
+        // money is held until completion), so requiring COMPLETED denied every
+        // learner; free sessions need no payment at all. Null-safe for legacy rows.
+        if (!booking.hasPaidAccess()) {
             throw new UnauthorizedException("Payment not completed for this session");
         }
 
@@ -291,9 +293,16 @@ public class LiveSessionService {
      * @return list of session responses
      */
     public List<LiveSessionResponse> getUpcomingSessions(Long mentorId) {
+        return getUpcomingSessions(mentorId, 0, 50);
+    }
+
+    /** Paged upcoming sessions — the controller exposes page/size. */
+    public List<LiveSessionResponse> getUpcomingSessions(Long mentorId, int page, int size) {
         OffsetDateTime now = OffsetDateTime.now();
+        org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(
+                Math.max(page, 0), Math.min(Math.max(size, 1), 100));
         List<SkillSession> sessions = sessionRepository
-                .findByMentorIdAndStartTimeAfterOrderByStartTimeAsc(mentorId, now);
+                .findByMentorIdAndStartTimeAfterOrderByStartTimeAsc(mentorId, now, pageable);
         return sessions.stream().map(this::mapToResponse).collect(Collectors.toList());
     }
 

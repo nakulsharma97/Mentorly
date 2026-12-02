@@ -15,6 +15,7 @@ import {
   AuToolbar,
   toneFor,
 } from '../modules/admin/ui';
+import { buildReceiptHtml, receiptStatusColor } from '../utils/receiptHtml';
 import './AdminPaymentsPage.css';
 
 /* Stable empty array reference to avoid creating a new [] on every render */
@@ -94,77 +95,23 @@ function downloadJson(data, fileName) {
 
 
 function generateReceiptHtml(payment) {
-  const statusColor =
-    payment.status === 'RELEASED' ? '#059669' :
-    payment.status === 'REFUNDED' ? '#7c3aed' :
-    payment.status === 'ESCROWED' ? '#2563eb' :
-    payment.status === 'FAILED' ? '#dc2626' : '#92400e';
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><title>Receipt #${payment.id}</title>
-<style>
-  body { font-family: 'Inter', -apple-system, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; color: #0f172a; }
-  .receipt { border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 8px 32px rgba(0,0,0,0.06); }
-  .receipt__header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 2px solid #f1f5f9; }
-  .receipt__brand { font-size: 1.2rem; font-weight: 800; color: #0f766e; }
-  .receipt__status { display: inline-flex; padding: 4px 10px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; background: ${statusColor}15; color: ${statusColor}; }
-  .receipt__title { font-size: 1.5rem; font-weight: 800; margin: 0 0 4px; }
-  .receipt__sub { color: #64748b; font-size: 0.85rem; margin: 0 0 20px; }
-  .receipt__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
-  .receipt__field { padding: 8px 0; }
-  .receipt__field-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 2px; }
-  .receipt__field-value { font-size: 0.95rem; font-weight: 600; }
-  .receipt__amount { text-align: center; padding: 20px; background: #f8fafc; border-radius: 12px; margin-bottom: 16px; }
-  .receipt__amount-value { font-size: 2.2rem; font-weight: 900; color: #0f172a; }
-  .receipt__amount-label { font-size: 0.78rem; color: #64748b; }
-  .receipt__footer { text-align: center; font-size: 0.75rem; color: #94a3b8; margin-top: 24px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
-  .receipt__divider { height: 1px; background: #e2e8f0; margin: 16px 0; }
-</style></head>
-<body>
-<div class="receipt">
-  <div class="receipt__header">
-    <div class="receipt__brand">Mentorly</div>
-    <span class="receipt__status">${payment.status}</span>
-  </div>
-  <h1 class="receipt__title">Payment Receipt</h1>
-  <p class="receipt__sub">Receipt #${payment.id} · ${formatDate(payment.createdAt)}</p>
-  <div class="receipt__amount">
-    <div class="receipt__amount-value">${formatCurrency(payment.amount, payment.currency)}</div>
-    <div class="receipt__amount-label">Total Amount</div>
-  </div>
-  <div class="receipt__grid">
-    <div class="receipt__field">
-      <div class="receipt__field-label">Order ID</div>
-      <div class="receipt__field-value">${payment.orderId || '—'}</div>
-    </div>
-    <div class="receipt__field">
-      <div class="receipt__field-label">Payment ID</div>
-      <div class="receipt__field-value">${payment.paymentId || '—'}</div>
-    </div>
-    <div class="receipt__field">
-      <div class="receipt__field-label">Learner</div>
-      <div class="receipt__field-value">${payment.learnerName || 'Unknown'}</div>
-    </div>
-    <div class="receipt__field">
-      <div class="receipt__field-label">Mentor</div>
-      <div class="receipt__field-value">${payment.mentorName || 'Unknown'}</div>
-    </div>
-    <div class="receipt__field">
-      <div class="receipt__field-label">Gateway</div>
-      <div class="receipt__field-value">${payment.gateway || '—'}</div>
-    </div>
-    <div class="receipt__field">
-      <div class="receipt__field-label">Session</div>
-      <div class="receipt__field-value">#${payment.sessionId || '—'}</div>
-    </div>
-  </div>
-  <div class="receipt__divider"></div>
-  <div class="receipt__footer">
-    Mentorly Platform · Generated ${new Date().toLocaleString()}<br>
-    This is a computer-generated receipt.
-  </div>
-</div>
-</body></html>`;
+  // Built with DOM nodes (see utils/receiptHtml) so no payment value can inject
+  // markup into a document an admin then opens.
+  return buildReceiptHtml({
+    heading: 'Payment Receipt',
+    subtitle: `Receipt #${payment?.id ?? 'N/A'} · ${formatDate(payment?.createdAt)}`,
+    status: payment?.status,
+    statusColor: receiptStatusColor(payment?.status),
+    amount: formatCurrency(payment?.amount, payment?.currency),
+    fields: [
+      { label: 'Order ID', value: payment?.orderId },
+      { label: 'Payment ID', value: payment?.paymentId },
+      { label: 'Learner', value: payment?.learnerName || 'Unknown' },
+      { label: 'Mentor', value: payment?.mentorName || 'Unknown' },
+      { label: 'Gateway', value: payment?.gateway },
+      { label: 'Session', value: payment?.sessionId ? `#${payment.sessionId}` : '—' },
+    ],
+  });
 }
 
 /* ── Main Component ── */

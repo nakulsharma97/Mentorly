@@ -1,5 +1,6 @@
 package com.mentorly.wallet;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -29,9 +30,18 @@ public class WalletWithdrawalTransactionService {
     public WithdrawalPreparation prepare(User currentUser, WalletService.WithdrawRequest request,
             String idempotencyKey) {
         User lockedUser = userRepository.findByIdWithLock(currentUser.getId())
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         validate(request);
+
+        // Only mentors earn money here; a learner's balance is top-up credit that
+        // may be spent on sessions but never cashed out.
+        if (lockedUser.getRole() != com.mentorly.user.UserRole.MENTOR
+                && lockedUser.getRole() != com.mentorly.user.UserRole.ADMIN) {
+            throw new com.mentorly.common.exception.UnauthorizedException(
+                    "Only mentors can withdraw earnings");
+        }
+
         String requestHash = computeRequestHash(request);
         WalletWithdrawalIdempotencyKey existingKey =
                 idempotencyKeyRepository.findByUserIdAndIdempotencyKey(lockedUser.getId(), idempotencyKey)
@@ -51,8 +61,22 @@ public class WalletWithdrawalTransactionService {
             throw new IllegalArgumentException("Insufficient wallet balance for withdrawal");
         }
 
+        // Withdrawable = earnings - withdrawals already taken (+ refunded payouts),
+        // capped at the actual balance. Card top-ups are spendable, not cashable.
+        BigDecimal earned = ledgerRepository.sumAmountByUserIdAndTypeIn(lockedUser.getId(),
+                List.of(WalletTransactionType.EARNING, WalletTransactionType.WITHDRAWAL,
+                        WalletTransactionType.REFUND));
+        BigDecimal withdrawable = (earned == null ? BigDecimal.ZERO : earned)
+                .min(currentBalance)
+                .max(BigDecimal.ZERO);
+        if (request.amount().compareTo(withdrawable) > 0) {
+            throw new IllegalArgumentException(
+                    "You can only withdraw your earned balance (₹" + withdrawable.toPlainString()
+                            + "). Top-ups can be spent on sessions but not withdrawn.");
+        }
+
         List<WalletLedgerEntry> recentWithdrawals =
-                ledgerRepository.findByUserIdOrderByCreatedAtDescIdDesc(lockedUser.getId());
+                ledgerRepository.findTop5ByUserIdOrderByCreatedAtDescIdDesc(lockedUser.getId());
         boolean hasDuplicatePending = recentWithdrawals.stream()
                 .limit(5)
                 .anyMatch(e -> e.getType() == WalletTransactionType.WITHDRAWAL
@@ -72,7 +96,8 @@ public class WalletWithdrawalTransactionService {
         entry.setBalanceAfter(currentBalance.subtract(request.amount()));
         entry.setCurrency("INR");
         entry.setDescription(request.description() != null && !request.description().isBlank()
-                ? request.description() : "Wallet withdrawal to bank account");
+                ? com.mentorly.common.LedgerText.truncate(request.description(), 255)
+                : "Wallet withdrawal to bank account");
         entry.setReferenceType("WITHDRAWAL");
         entry.setPayoutStatus(PayoutStatus.PENDING);
         entry = ledgerRepository.save(entry);

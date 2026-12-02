@@ -31,7 +31,8 @@ public class CertificationController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Page<CertificationItem> items = certificationService
-                .listForUser(user.getId(), PageRequest.of(page, Math.min(size, 50)))
+                .listForUser(user.getId(),
+                        PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50)))
                 .map(CertificationItem::from);
         return new ApiResponse<>("Certifications fetched", items);
     }

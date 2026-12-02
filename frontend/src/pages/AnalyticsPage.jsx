@@ -8,6 +8,33 @@ import { getErrorFeedback } from "../utils/comingSoon";
 /* Stable empty array reference to avoid creating a new [] on every render */
 const EMPTY_ARRAY = [];
 
+const ANALYTICS_PAGE_SIZE = 100;
+const ANALYTICS_MAX_PAGES = 10;
+
+/**
+ * Loads every page of a paginated endpoint (bounded), so analytics are not
+ * silently computed from only the newest 20 records the API returns by default.
+ */
+const fetchAllPages = async (url) => {
+  const rows = [];
+  for (let page = 0; page < ANALYTICS_MAX_PAGES; page += 1) {
+    const response = await client.get(url, {
+      params: { page, size: ANALYTICS_PAGE_SIZE },
+    });
+    const payload = response?.data?.data;
+    if (Array.isArray(payload)) {
+      return rows.concat(payload);
+    }
+    const content = Array.isArray(payload?.content) ? payload.content : [];
+    rows.push(...content);
+    const totalPages = Number(payload?.totalPages);
+    if (!Number.isFinite(totalPages) || page + 1 >= totalPages) {
+      break;
+    }
+  }
+  return rows;
+};
+
 const toNumber = (value) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -158,8 +185,8 @@ export default function AnalyticsPage({ profile }) {
 
       const [bookingsResult, paymentsResult, reviewsResult] =
         await Promise.allSettled([
-          client.get("/api/v1/bookings"),
-          client.get("/api/v1/payments"),
+          fetchAllPages("/api/v1/bookings"),
+          fetchAllPages("/api/v1/payments"),
           isMentor
             ? client.get("/api/v1/reviews/mentor")
             : Promise.resolve({ data: { data: [] } }),
@@ -169,14 +196,15 @@ export default function AnalyticsPage({ profile }) {
         return;
       }
 
-      // Paginated endpoints return ApiResponse<Page<...>> — unwrap .content
-      // from the Page object (falls back to the raw value for non-paginated
-      // endpoints like /reviews/mentor, which returns a summary object).
+      // fetchAllPages already returns plain rows; the reviews call returns a
+      // summary object (or an array) that still needs unwrapping.
       const readData = (result) => {
         if (result?.status !== "fulfilled") return EMPTY_ARRAY;
-        const value = result?.value?.data?.data;
+        const value = result.value;
         if (Array.isArray(value)) return value;
-        return value?.content || value || EMPTY_ARRAY;
+        const payload = value?.data?.data;
+        if (Array.isArray(payload)) return payload;
+        return payload?.content || EMPTY_ARRAY;
       };
 
       setBookings(readData(bookingsResult));

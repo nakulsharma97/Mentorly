@@ -88,9 +88,20 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
             return;
         }
 
-        String key = buildRateLimitKey(path, request);
+        String bucket = resolveBucket(path);
+        String ip = clientIpResolver.resolve(request);
+        String key = bucket + "::" + ip;
         long now = clock.getAsLong();
         evictStaleWindows(now);
+        if (counters.size() >= MAX_TRACKED_WINDOWS && !counters.containsKey(key)) {
+            log.warn("rate_limit_window_store_full bucket={} ip={}", bucket, ip);
+            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+            response.setContentType("application/json");
+            response.getWriter().write(
+                    "{\"message\":\"Too many requests\","
+                            + "\"data\":{\"error\":\"Rate limiter is saturated. Please retry later.\"}}");
+            return;
+        }
 
         WindowCounter counter = counters.compute(key, (k, existing) -> {
             if (existing == null || now - existing.windowStartMs >= ONE_MINUTE_MS) {
@@ -103,7 +114,8 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
         });
 
         if (counter.requests.get() > limit) {
-            log.warn("rate_limit_exceeded path={} ip={} current={} limit={}", path, request.getRemoteAddr(),
+            log.warn("rate_limit_exceeded path={} ip={} bucket={} current={} limit={}",
+                    path, ip, bucket,
                     counter.requests.get(), limit);
             response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
             response.setContentType("application/json");
@@ -117,6 +129,14 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
     }
 
     private int resolveLimit(String path, String method) {
+        if (path.startsWith("/api/v1/payments/webhook/")
+                || "/api/v1/mentor/razorpay-payout/webhook".equals(path)) {
+            return -1;
+        }
+        if ("/api/v1/auth/refresh".equals(path)
+                || "/api/v1/auth/ws-token".equals(path)) {
+            return authMaxPerMinute * 3;
+        }
         if (path.startsWith("/api/v1/auth/")) {
             return authMaxPerMinute;
         }
@@ -132,7 +152,11 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
                 || "PUT".equalsIgnoreCase(method)
                 || "PATCH".equalsIgnoreCase(method)
                 || "DELETE".equalsIgnoreCase(method);
-        if (isWriteMethod && path.startsWith("/api/v1/")) {
+        // Writes are limited across the whole API surface, not just the
+        // versioned prefix: /api/message-requests and
+        // /api/settings/message-privacy live outside /api/v1 and were therefore
+        // completely unthrottled.
+        if (isWriteMethod && path.startsWith("/api/")) {
             return apiWriteMaxPerMinute;
         }
         return -1;
@@ -170,9 +194,8 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
         counters.entrySet().removeIf(entry -> now - entry.getValue().windowStartMs >= ONE_MINUTE_MS);
 
         if (counters.size() > MAX_TRACKED_WINDOWS) {
-            log.warn("rate_limit_window_store_saturated size={} — clearing retained windows",
+            log.warn("rate_limit_window_store_saturated size={} — rejecting new keys until eviction",
                     counters.size());
-            counters.clear();
         }
     }
 
@@ -181,6 +204,19 @@ public class EndpointRateLimitFilter extends OncePerRequestFilter {
         // spoofed X-Forwarded-For header can never be used to bypass the
         // per-IP rate limit.
         return path + "::" + clientIpResolver.resolve(request);
+    }
+
+    private String resolveBucket(String path) {
+        // Token refresh / ws-token are frequent, legitimate background calls. They
+        // must not consume the strict login bucket, so they get their own one.
+        if ("/api/v1/auth/refresh".equals(path)
+                || "/api/v1/auth/ws-token".equals(path)) {
+            return "auth-refresh";
+        }
+        if (path.startsWith("/api/v1/auth/")) return "auth";
+        if (path.startsWith("/api/v1/payments")) return "payment";
+        if (path.startsWith("/api/v1/search/")) return "search";
+        return "api-write";
     }
 
     private static final class WindowCounter {

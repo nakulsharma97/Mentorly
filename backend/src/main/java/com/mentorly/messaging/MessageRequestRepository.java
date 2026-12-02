@@ -1,6 +1,7 @@
 package com.mentorly.messaging;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 
@@ -12,6 +13,10 @@ import java.util.Optional;
  */
 public interface MessageRequestRepository extends JpaRepository<MessageRequest, Long> {
     List<MessageRequest> findByReceiverIdAndStatusOrderByCreatedAtDesc(Long receiverId, MessageRequestStatus status);
+
+    /** Bounded pending-request inbox page. */
+    List<MessageRequest> findByReceiverIdAndStatusOrderByCreatedAtDesc(Long receiverId, MessageRequestStatus status,
+            Pageable pageable);
 
     /**
      * Pessimistic write lock so concurrent accept/decline on the same request

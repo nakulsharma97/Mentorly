@@ -121,9 +121,12 @@ class BookingLifecycleIntegrationTest {
                 OffsetDateTime.now().plusDays(2).plusHours(1));
 
         // Session with past times (for starting and completing)
+        // Starts in the future: a session that has already started can no longer be
+        // booked or accepted. Tests that need an elapsed session call
+        // moveSessionIntoThePast() after the booking has been accepted.
         pastSession = createSession(mentor, new BigDecimal("100.00"),
-                OffsetDateTime.now().minusHours(3),
-                OffsetDateTime.now().minusHours(1));
+                OffsetDateTime.now().plusHours(2),
+                OffsetDateTime.now().plusHours(4));
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -154,6 +157,8 @@ class BookingLifecycleIntegrationTest {
         assertThat(payment).isNotNull();
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.ESCROWED);
         assertThat(payment.getAmount()).isEqualByComparingTo("100.00");
+
+        moveSessionIntoThePast(pastSession);
 
         // Start the booking
         mockMvc.perform(post("/api/v1/bookings/{id}/start", bookingId)
@@ -314,6 +319,46 @@ class BookingLifecycleIntegrationTest {
     }
 
     // ═══════════════════════════════════════════════════════════
+    //  Test 4b: late learner cancellation is a partial refund
+    // ═══════════════════════════════════════════════════════════
+
+    @Test
+    void givenLateLearnerCancellation_thenPartialRefundAndMentorKeepsTheRest() throws Exception {
+        creditWallet(learner.getId(), new BigDecimal("200.00"));
+        // Session starts in 2 hours, inside the default 24-hour cancellation window.
+        SkillSession soon = createSession(mentor, new BigDecimal("100.00"),
+                OffsetDateTime.now().plusHours(2), OffsetDateTime.now().plusHours(3));
+
+        Long bookingId = createBooking(soon.getId(), learner);
+
+        mockMvc.perform(patch("/api/v1/bookings/{id}/status", bookingId)
+                        .with(csrf())
+                        .with(user(mentor))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"ACCEPTED\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(patch("/api/v1/bookings/{id}/status", bookingId)
+                        .with(csrf())
+                        .with(user(learner))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELLED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.cancellationRefundPercent").value(50));
+
+        // 200 - 100 escrow + 50 refund
+        assertThat(walletService.balance(reloadUser(learner.getId())).balance())
+                .isEqualByComparingTo("150.00");
+        // Mentor keeps 50, minus the 10% platform fee → 45
+        assertThat(walletService.balance(reloadUser(mentor.getId())).balance())
+                .isEqualByComparingTo("45.00");
+
+        Payment payment = bookingRepository.findById(bookingId).orElseThrow().getPayment();
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        assertThat(payment.getRefundedAmount()).isEqualByComparingTo("50.00");
+    }
+
+    // ═══════════════════════════════════════════════════════════
     //  Test 5: Assigned learner can start their own booking
     // ═══════════════════════════════════════════════════════════
 
@@ -321,7 +366,6 @@ class BookingLifecycleIntegrationTest {
     void givenAcceptedBooking_whenAssignedLearnerStarts_thenReturnOk() throws Exception {
         creditWallet(learner.getId(), new BigDecimal("200.00"));
 
-        // pastSession has an already-elapsed start time so starting is allowed
         Long bookingId = createBooking(pastSession.getId(), learner);
 
         // Mentor accepts → escrow held
@@ -331,6 +375,8 @@ class BookingLifecycleIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isOk());
+
+        moveSessionIntoThePast(pastSession);
 
         // Assigned learner starts the booking → allowed
         mockMvc.perform(post("/api/v1/bookings/{id}/start", bookingId)
@@ -348,7 +394,7 @@ class BookingLifecycleIntegrationTest {
     void givenAcceptedBooking_whenUnrelatedLearnerStarts_thenReturn400() throws Exception {
         creditWallet(learner.getId(), new BigDecimal("200.00"));
 
-        // pastSession has an already-elapsed start time so the only reason for
+        // The session is moved into the past below so the only reason for
         // rejection is the authorization check (not the time gate).
         Long bookingId = createBooking(pastSession.getId(), learner);
 
@@ -359,6 +405,8 @@ class BookingLifecycleIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isOk());
+
+        moveSessionIntoThePast(pastSession);
 
         // Unrelated learner (learner2) tries to start → rejected, booking unchanged
         mockMvc.perform(post("/api/v1/bookings/{id}/start", bookingId)
@@ -503,6 +551,17 @@ class BookingLifecycleIntegrationTest {
         session.setMeetingLink("https://example.com/meeting/" + UUID.randomUUID());
         session.setMaxParticipants(1);
         return sessionRepository.save(session);
+    }
+
+    /**
+     * Moves a session into the past, as the scheduler would after the session
+     * ended. Booking and acceptance require a future start time, so the elapsed
+     * state has to be introduced after those steps.
+     */
+    private void moveSessionIntoThePast(SkillSession session) {
+        session.setStartTime(OffsetDateTime.now().minusHours(3));
+        session.setEndTime(OffsetDateTime.now().minusHours(1));
+        sessionRepository.save(session);
     }
 
     private void creditWallet(Long userId, BigDecimal amount) {

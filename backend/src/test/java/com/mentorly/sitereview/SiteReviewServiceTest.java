@@ -238,17 +238,4 @@ class SiteReviewServiceTest {
         assertEquals(0, captor.getValue().getPageNumber());
         assertEquals(100, captor.getValue().getPageSize());
     }
-
-    // ── public list ────────────────────────────────────────────
-
-    @Test
-    void publicList_queriesOnlyApprovedSiteReviews() {
-        when(siteReviewRepository.findByStatusWithUser(eq(SiteReviewStatus.APPROVED), any(Pageable.class)))
-                .thenReturn(List.of());
-
-        List<SiteReview> result = service.latestApprovedWithUser(6);
-
-        assertTrue(result.isEmpty());
-        verify(siteReviewRepository).findByStatusWithUser(eq(SiteReviewStatus.APPROVED), any(Pageable.class));
-    }
-}
+ }

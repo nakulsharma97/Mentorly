@@ -15,6 +15,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -118,9 +120,11 @@ public class AnalyticsService {
                                                 .contains(String.valueOf(payment.getStatus()).toUpperCase(Locale.ROOT)))
                                 .toList();
 
-                double totalEarnings = releasedPayments.stream().mapToDouble(this::amountOf).sum();
-                double totalSpent = settledPayments.stream().mapToDouble(this::amountOf).sum();
-                double pendingAmount = pendingPayments.stream().mapToDouble(this::amountOf).sum();
+                // Money is accumulated in BigDecimal: summing doubles drifts by cents
+                // on large totals, and a payout figure must not drift at all.
+                BigDecimal totalEarnings = sumAmounts(releasedPayments);
+                BigDecimal totalSpent = sumAmounts(settledPayments);
+                BigDecimal pendingAmount = sumAmounts(pendingPayments);
 
                 int studentsCount = (int) relevantBookings.stream()
                                 .map(booking -> booking.getLearner() == null ? null : booking.getLearner().getId())
@@ -159,9 +163,10 @@ public class AnalyticsService {
                                 .count();
 
                 List<Payment> amountPayments = dataset.mentor() ? releasedPayments : settledPayments;
-                double averageSessionValue = amountPayments.isEmpty()
-                                ? 0
-                                : amountPayments.stream().mapToDouble(this::amountOf).average().orElse(0);
+                BigDecimal averageSessionValue = amountPayments.isEmpty()
+                                ? BigDecimal.ZERO
+                                : sumAmounts(amountPayments).divide(BigDecimal.valueOf(amountPayments.size()), 2,
+                                                RoundingMode.HALF_UP);
 
                 int goalTarget = dataset.mentor() ? 16 : 12;
                 double goalCurrent = dataset.mentor() ? completedBookings.size() : totalHoursLearned;
@@ -169,12 +174,11 @@ public class AnalyticsService {
                 int goalProgressPercent = (int) Math.min(100,
                                 Math.round(goalCurrent / Math.max(1, goalTarget) * 100));
 
-                Map<Long, Double> paymentBySessionId = new LinkedHashMap<>();
+                Map<Long, BigDecimal> paymentBySessionId = new LinkedHashMap<>();
                 amountPayments.forEach(payment -> {
                         Long sessionId = payment.getSessionId();
                         if (sessionId != null) {
-                                paymentBySessionId.put(sessionId,
-                                                paymentBySessionId.getOrDefault(sessionId, 0.0) + amountOf(payment));
+                                paymentBySessionId.merge(sessionId, amountOf(payment), BigDecimal::add);
                         }
                 });
 
@@ -190,8 +194,10 @@ public class AnalyticsService {
                                                 String.valueOf(booking.getBookingStatus()),
                                                 // Map payment amount by session ID
                                                 booking.getSession() != null
-                                                                ? paymentBySessionId.getOrDefault(
-                                                                        booking.getSession().getId(), 0.0)
+                                                                ? paymentBySessionId
+                                                                                .getOrDefault(booking.getSession()
+                                                                                                .getId(), BigDecimal.ZERO)
+                                                                                .doubleValue()
                                                                 : 0.0,
                                                 sessionHours(booking)))
                                 .toList();
@@ -215,8 +221,8 @@ public class AnalyticsService {
                 return new AnalyticsDtos.AnalyticsSummaryDto(
                                 dataset.rangeDays(),
                                 dataset.mentor() ? "MENTOR" : "LEARNER",
-                                dataset.mentor() ? totalEarnings : totalSpent,
-                                pendingAmount,
+                                dataset.mentor() ? totalEarnings.doubleValue() : totalSpent.doubleValue(),
+                                pendingAmount.doubleValue(),
                                 studentsCount,
                                 mentorsContacted,
                                 relevantBookings.size(),
@@ -225,7 +231,7 @@ public class AnalyticsService {
                                 completionRate,
                                 cancelledCount,
                                 upcomingSessionsCount,
-                                round1(averageSessionValue),
+                                averageSessionValue.doubleValue(),
                                 goalTarget,
                                 round1(goalCurrent),
                                 goalUnit,
@@ -281,14 +287,15 @@ public class AnalyticsService {
                                 .ifPresent(booking -> {
                                         String mentorKey = mentorByBookingId.get(booking.getId());
                                         if (mentorKey != null && history.containsKey(mentorKey)) {
-                                                history.get(mentorKey).totalSpend += amountOf(payment);
+                                                history.get(mentorKey).totalSpend =
+                                                                history.get(mentorKey).totalSpend.add(amountOf(payment));
                                         }
                                 });
                 });
 
                 List<AnalyticsDtos.MentorHistoryDto> mentors = history.values().stream()
                                 .sorted(Comparator
-                                                .comparingDouble((MutableMentorHistory row) -> row.totalSpend)
+                                                .comparing((MutableMentorHistory row) -> row.totalSpend)
                                                 .reversed()
                                                 .thenComparingInt((MutableMentorHistory row) -> row.sessionsAttended)
                                                 .reversed()
@@ -299,7 +306,7 @@ public class AnalyticsService {
                                                 row.username,
                                                 row.sessionsAttended,
                                                 round1(row.totalHours),
-                                                round1(row.totalSpend)))
+                                                round1(row.totalSpend.doubleValue())))
                                 .toList();
 
                 int totalSessionsAttended = mentors.stream().mapToInt(AnalyticsDtos.MentorHistoryDto::sessionsAttended)
@@ -318,8 +325,9 @@ public class AnalyticsService {
                                         .withNano(0));
                 }
 
-                Map<String, Double> values = new LinkedHashMap<>();
-                months.forEach(month -> values.put(month.getYear() + "-" + month.getMonthValue(), 0.0));
+                Map<String, BigDecimal> values = new LinkedHashMap<>();
+                months.forEach(month -> values.put(month.getYear() + "-" + month.getMonthValue(),
+                                BigDecimal.ZERO));
 
                 payments.forEach(payment -> {
                         OffsetDateTime createdAt = payment.getCreatedAt();
@@ -328,7 +336,7 @@ public class AnalyticsService {
                         }
                         String key = createdAt.getYear() + "-" + createdAt.getMonthValue();
                         if (values.containsKey(key)) {
-                                values.put(key, values.get(key) + amountOf(payment));
+                                values.put(key, values.get(key).add(amountOf(payment)));
                         }
                 });
 
@@ -338,7 +346,7 @@ public class AnalyticsService {
                         buckets.add(new AnalyticsDtos.TrendBucketDto(
                                         key,
                                         month.format(MONTH_FORMATTER),
-                                        round1(values.getOrDefault(key, 0.0))));
+                                        round1(values.getOrDefault(key, BigDecimal.ZERO).doubleValue())));
                 });
 
                 return buckets;
@@ -418,8 +426,15 @@ public class AnalyticsService {
                 return seconds / 3600.0;
         }
 
-        private double amountOf(Payment payment) {
-                return payment.getAmount() == null ? 0 : payment.getAmount().doubleValue();
+        private BigDecimal amountOf(Payment payment) {
+                return payment.getAmount() == null ? BigDecimal.ZERO : payment.getAmount();
+        }
+
+        /** Exact sum of payment amounts (no double accumulation drift). */
+        private static BigDecimal sumAmounts(List<Payment> payments) {
+                return payments.stream()
+                                .map(payment -> payment.getAmount() == null ? BigDecimal.ZERO : payment.getAmount())
+                                .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
 
         private double round1(double value) {
@@ -440,7 +455,7 @@ public class AnalyticsService {
                 private final String username;
                 private int sessionsAttended;
                 private double totalHours;
-                private double totalSpend;
+                private BigDecimal totalSpend;
 
                 private MutableMentorHistory(String id, String name, String username) {
                         this.id = id;
@@ -448,7 +463,7 @@ public class AnalyticsService {
                         this.username = username;
                         this.sessionsAttended = 0;
                         this.totalHours = 0;
-                        this.totalSpend = 0;
+                        this.totalSpend = BigDecimal.ZERO;
                 }
         }
 }

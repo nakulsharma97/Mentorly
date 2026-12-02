@@ -167,10 +167,12 @@ app:
       secret-key: ${STRIPE_SECRET_KEY:sk_test_xxxxxxxxxxxx}
       webhook-secret: ${STRIPE_WEBHOOK_SECRET:whsec_test_secret}
       connect-webhook-secret: ${STRIPE_CONNECT_WEBHOOK_SECRET:whsec_test_connect_secret}
+      fail-on-placeholder: ${APP_PAYMENT_STRIPE_FAIL_ON_PLACEHOLDER:false}
   admin:
     email: ${APP_ADMIN_EMAIL:}
     password: ${APP_ADMIN_PASSWORD:}
     name: ${APP_ADMIN_NAME:Platform Admin}
+    allow-reset: ${APP_ADMIN_ALLOW_RESET:false}
   email:
     enabled: ${APP_EMAIL_ENABLED:false}
     from: ${APP_EMAIL_FROM:no-reply@mentorly.app}
@@ -191,6 +193,7 @@ app:
     # origin(s) in every environment or real-time chat/notifications break.
     allowed-origins: ${APP_WEBSOCKET_ALLOWED_ORIGINS:http://localhost:5174,http://127.0.0.1:5174,http://localhost:8080}
   security:
+    trusted-proxy-hops: ${APP_TRUSTED_PROXY_HOPS:1}
     # When true, the app trusts proxy-supplied client IP headers for rate
     # limiting and audit logging. MUST only be enabled when deployed behind a
     # trusted reverse proxy that overwrites/appends these headers (see
@@ -206,6 +209,7 @@ app:
     refresh-token:
       cleanup-cron: ${REFRESH_TOKEN_CLEANUP_CRON:0 20 3 * * *}
   files:
+    upload-dir: ${APP_FILES_UPLOAD_DIR:uploads}
     # Uploaded files are inaccessible after this many days and then purged.
     expiration-days: ${APP_FILES_EXPIRATION_DAYS:30}
     cleanup-cron: ${APP_FILES_CLEANUP_CRON:0 30 3 * * *}
@@ -227,7 +231,6 @@ sentry:
 logging:
   level:
     com.mentorly: INFO
-    org.springframework.security: DEBUG
   pattern:
     level: "%5p [traceId=%X{traceId:-na}]"
     console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"

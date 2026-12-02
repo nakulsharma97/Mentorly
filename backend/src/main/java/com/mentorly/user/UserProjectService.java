@@ -1,5 +1,6 @@
 package com.mentorly.user;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.HttpUrls;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -51,7 +52,7 @@ public class UserProjectService {
 
         UserProject project = userProjectRepository.findById(projectId)
                 .filter(item -> item.getUser().getId().equals(user.getId()))
-                .orElseThrow(() -> new IllegalArgumentException("Project not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Project not found"));
 
         project.setTitle(trimToNull(request.getTitle()));
         project.setDescription(trimToNull(request.getDescription()));
@@ -71,7 +72,7 @@ public class UserProjectService {
     public void deleteProject(User user, Long projectId) {
         UserProject project = userProjectRepository.findById(projectId)
                 .filter(item -> item.getUser().getId().equals(user.getId()))
-                .orElseThrow(() -> new IllegalArgumentException("Project not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Project not found"));
 
         userProjectRepository.delete(project);
     }

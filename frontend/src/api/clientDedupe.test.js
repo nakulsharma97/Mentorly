@@ -78,6 +78,53 @@ describe("GET dedup cache keys", () => {
   });
 });
 
+describe("GET in-flight cleanup on failed auth", () => {
+  it("settles every caller when a 401 cannot be refreshed", async () => {
+    setAuthToken("expired-token");
+    server.use(
+      http.get(SEARCH_URL, () =>
+        HttpResponse.json({ message: "unauthorized" }, { status: 401 }),
+      ),
+      http.post("/api/v1/auth/refresh", () =>
+        HttpResponse.json({ message: "no session" }, { status: 401 }),
+      ),
+    );
+
+    // Both callers share one in-flight request; the primary is the one that
+    // hits the 401 → refresh → failure path. Before the fix the piggybacker
+    // stayed attached to a promise that was never settled, so this hung until
+    // the test timed out.
+    const results = await Promise.allSettled([
+      client.get(SEARCH_URL),
+      client.get(SEARCH_URL),
+    ]);
+
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+  });
+
+  it("does not leave a stale in-flight entry behind after the failure", async () => {
+    setAuthToken("expired-token");
+    server.use(
+      http.get(SEARCH_URL, () =>
+        HttpResponse.json({ message: "unauthorized" }, { status: 401 }),
+      ),
+      http.post("/api/v1/auth/refresh", () =>
+        HttpResponse.json({ message: "no session" }, { status: 401 }),
+      ),
+    );
+
+    await expect(client.get(SEARCH_URL)).rejects.toBeTruthy();
+
+    // The next request must go to the network again rather than piggyback on
+    // the settled-and-cleared promise; it rejects (401) instead of hanging.
+    const second = await client.get(SEARCH_URL).then(
+      () => "resolved",
+      () => "rejected",
+    );
+    expect(second).toBe("rejected");
+  });
+});
+
 describe("GET cache and auth switches", () => {
   it("does not serve the previous user's cached /users/me after a new login", async () => {
     setAuthToken("token-user-a");

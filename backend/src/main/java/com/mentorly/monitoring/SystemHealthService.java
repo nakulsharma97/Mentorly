@@ -113,6 +113,11 @@ public class SystemHealthService {
     /**
      * Samples the latest health snapshot into the live chart history.
      * Runs on a fixed schedule (every 15s) independent of HTTP requests.
+     *
+     * <p>Deliberately <em>not</em> wrapped in {@link com.mentorly.common.SchedulerLockService}:
+     * the samples land in this process's own {@code RequestStatsService} ring
+     * buffer, so every replica must record its own. A leader-only lock would
+     * leave the peers' admin charts empty.
      */
     @Scheduled(fixedRate = 15_000, initialDelay = 15_000)
     public void recordHealthSampleOnSchedule() {

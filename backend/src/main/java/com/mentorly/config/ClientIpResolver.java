@@ -27,9 +27,18 @@ public class ClientIpResolver {
     private static final Logger LOG = LoggerFactory.getLogger(ClientIpResolver.class);
 
     private final boolean trustProxyHeaders;
+    private final int trustedProxyHops;
 
-    public ClientIpResolver(@Value("${app.security.trusted-proxy:false}") boolean trustProxyHeaders) {
+    public ClientIpResolver(boolean trustProxyHeaders) {
+        this(trustProxyHeaders, 1);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ClientIpResolver(
+            @Value("${app.security.trusted-proxy:false}") boolean trustProxyHeaders,
+            @Value("${app.security.trusted-proxy-hops:1}") int trustedProxyHops) {
         this.trustProxyHeaders = trustProxyHeaders;
+        this.trustedProxyHops = Math.max(1, trustedProxyHops);
         if (trustProxyHeaders) {
             LOG.warn("ClientIpResolver: app.security.trusted-proxy=true — forwarding headers will be "
                     + "trusted. ONLY enable this when the app is deployed behind a trusted reverse "
@@ -50,10 +59,15 @@ public class ClientIpResolver {
             if (xForwardedFor != null && !xForwardedFor.isBlank()) {
                 String[] entries = xForwardedFor.split(",");
                 // The trusted proxy appends the immediate client IP last; any
-                // value the client supplied sits to its left and is ignored.
-                String rightMost = entries[entries.length - 1].trim();
-                if (!rightMost.isBlank()) {
-                    return rightMost;
+                // value the client supplied sits to its left. Select the Nth
+                // entry from the right, using only the entries that exist.
+                int index = entries.length - trustedProxyHops;
+                if (index < 0) {
+                    index = 0;
+                }
+                String resolved = entries[index].trim();
+                if (!resolved.isBlank()) {
+                    return resolved;
                 }
             }
             String xRealIp = request.getHeader("X-Real-IP");

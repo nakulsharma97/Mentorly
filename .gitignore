@@ -1,6 +1,8 @@
 # Build directories
 /backend/target/
 /frontend/dist/
+**/dist/
+/.repro/
 /frontend/node_modules/
 /frontend/coverage/
 /frontend/playwright-report/

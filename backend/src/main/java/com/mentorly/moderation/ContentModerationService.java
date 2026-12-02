@@ -1,5 +1,6 @@
 package com.mentorly.moderation;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.AuditLogService;
 import com.mentorly.moderation.detection.ModerationScanner;
 import com.mentorly.notification.NotificationService;
@@ -71,9 +72,9 @@ public class ContentModerationService {
         // findWithDetailsById uses @EntityGraph so owner / reporter / moderator
         // are initialized here — the controller maps to DTOs outside the repo tx.
         FlaggedContent item = flaggedContentRepository.findWithDetailsById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Flagged content not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Flagged content not found"));
         if (item.getDeletedAt() != null) {
-            throw new IllegalArgumentException("Flagged content not found");
+            throw new ResourceNotFoundException("Flagged content not found");
         }
         return item;
     }
@@ -171,7 +172,7 @@ public class ContentModerationService {
         FlaggedContent item = findById(itemId);
         User assignee = moderatorId != null
                 ? userRepository.findById(moderatorId)
-                        .orElseThrow(() -> new IllegalArgumentException("Moderator not found"))
+                        .orElseThrow(() -> new ResourceNotFoundException("Moderator not found"))
                 : moderator;
         if (assignee.getRole() != UserRole.ADMIN) {
             throw new IllegalArgumentException("Can only assign moderation to admins");

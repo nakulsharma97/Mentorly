@@ -1,5 +1,6 @@
 package com.mentorly.learning;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
@@ -11,6 +12,8 @@ import com.mentorly.user.UserRole;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,6 +43,11 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class LearnerTaskService {
 
+    /** Default page size for paged list endpoints. */
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    /** Hard ceiling for a requested page size. */
+    private static final int MAX_PAGE_SIZE = 100;
+
     private static final Logger LOG = LoggerFactory.getLogger(LearnerTaskService.class);
 
     /** Task types a learner may choose from. */
@@ -66,11 +74,17 @@ public class LearnerTaskService {
 
     @Transactional(readOnly = true)
     public List<LearnerTaskDtos.TaskDto> listTasks(User learner, String filter) {
+        return listTasks(learner, filter, 0, DEFAULT_PAGE_SIZE);
+    }
+
+    /** Paged task list: a long-lived learner accumulates thousands of tasks. */
+    public List<LearnerTaskDtos.TaskDto> listTasks(User learner, String filter, int page, int size) {
         OffsetDateTime now = OffsetDateTime.now();
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         Map<Long, String> mentorNames = new HashMap<>();
         Map<Long, String> sessionTitles = new HashMap<>();
 
-        return learnerTaskRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId()).stream()
+        return learnerTaskRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId(), pageable).stream()
                 .map(task -> toDto(task, mentorNames, sessionTitles, now))
                 .filter(dto -> matchesFilter(dto, filter, now))
                 .toList();
@@ -132,13 +146,13 @@ public class LearnerTaskService {
         // 404, so the UI can surface the real problem.
         if (request.relatedSessionId() != null) {
             sessionRepository.findById(request.relatedSessionId())
-                    .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                    .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
         }
         if (request.relatedMentorId() != null) {
             User mentor = userRepository.findById(request.relatedMentorId())
-                    .orElseThrow(() -> new IllegalArgumentException("Mentor not found"));
+                    .orElseThrow(() -> new ResourceNotFoundException("Mentor not found"));
             if (mentor.getRole() != UserRole.MENTOR) {
-                throw new IllegalArgumentException("Mentor not found");
+                throw new ResourceNotFoundException("Mentor not found");
             }
         }
 
@@ -325,7 +339,7 @@ public class LearnerTaskService {
 
     private LearnerTask requireOwnedTask(User learner, Long taskId) {
         return learnerTaskRepository.findByIdAndLearnerId(taskId, learner.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Task not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Task not found"));
     }
 
     private LearnerTaskDtos.TaskDto toDto(LearnerTask task,

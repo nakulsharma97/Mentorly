@@ -1,5 +1,6 @@
 package com.mentorly.admin;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.auth.AuthService;
 import com.mentorly.common.AuditLogRepository;
 import com.mentorly.notification.NotificationService;
@@ -155,7 +156,7 @@ class AdminServiceTest {
     void deleteSessionThrowsWhenSessionNotFound() {
         when(sessionRepository.findById(999L)).thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> adminService.deleteSession(admin, 999L));
         verify(sessionRepository, never()).delete(any());
     }
@@ -244,7 +245,7 @@ class AdminServiceTest {
     void deleteUserThrowsWhenUserNotFound() {
         when(userRepository.findById(999L)).thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> adminService.deleteUser(admin, 999L, "email", "name"));
     }
 
@@ -422,7 +423,7 @@ class AdminServiceTest {
     void refundPaymentPaymentNotFound() {
         when(paymentRepository.findByIdWithLock(999L)).thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> adminService.refundPayment(admin, 999L, "Test"));
     }
 

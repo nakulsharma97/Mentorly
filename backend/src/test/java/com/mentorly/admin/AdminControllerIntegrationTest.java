@@ -505,7 +505,7 @@ class AdminControllerIntegrationTest {
 
         mockMvc.perform(get("/api/v1/admin/sessions/999/details")
                         .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.data.error").value("Session not found"));
     }
 
@@ -1134,10 +1134,9 @@ class AdminControllerIntegrationTest {
                 .gateway("razorpay")
                 .build();
 
-        when(paymentRepository.findById(1L)).thenReturn(Optional.of(payment));
-        when(walletService.addEntryForUser(anyLong(), any()))
-                .thenReturn(new WalletLedgerEntry());
-        when(paymentRepository.save(any(Payment.class))).thenReturn(payment);
+        // AdminService is mocked at this layer; return the refunded row so the
+        // response can be mapped to a PaymentResponse.
+        when(adminService.refundPayment(any(), eq(1L), any(String.class))).thenReturn(payment);
 
         mockMvc.perform(post("/api/v1/admin/payments/1/refund")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -1145,7 +1144,10 @@ class AdminControllerIntegrationTest {
                                 {"reason": "Admin courtesy refund"}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.message").value("Payment refunded by admin"));
+                .andExpect(jsonPath("$.message").value("Payment refunded by admin"))
+                .andExpect(jsonPath("$.data.id").value(1))
+                // The admin response is the DTO: no raw gateway identifiers.
+                .andExpect(jsonPath("$.data.gatewayPaymentId").doesNotExist());
     }
 
     @Test
@@ -1659,7 +1661,7 @@ class AdminControllerIntegrationTest {
 
         mockMvc.perform(get("/api/v1/admin/audit-log/999")
                         .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.data.error").value("Audit log entry not found"));
     }
 
@@ -2126,7 +2128,7 @@ class AdminControllerIntegrationTest {
 
         mockMvc.perform(get("/api/v1/admin/reports/4")
                         .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.data.error").value("Report not found"));
     }
 
@@ -2539,7 +2541,8 @@ class AdminControllerIntegrationTest {
         request.setUpdatedAt(OffsetDateTime.now());
 
         when(mentorCertificationService.listForMentor(20L)).thenReturn(List.of());
-        when(mentorVerificationRepository.findByStatusOrderByCreatedAtAsc(MentorVerificationRequestStatus.PENDING))
+        when(mentorVerificationRepository.findByStatusOrderByCreatedAtAsc(eq(MentorVerificationRequestStatus.PENDING),
+                any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(request));
 
         mockMvc.perform(get("/api/v1/admin/mentor-verifications")
@@ -2563,14 +2566,17 @@ class AdminControllerIntegrationTest {
         report.setId(5L);
         report.setStatus(ReportStatus.OPEN);
 
-        when(reportRepository.findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(ReportStatus.OPEN))
-                .thenReturn(List.of(report));
+        when(reportRepository.findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(
+                eq(ReportStatus.OPEN), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(report)));
 
         mockMvc.perform(get("/api/v1/admin/flagged-content")
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value("Flagged content fetched"))
-                .andExpect(jsonPath("$.data[0].id").value(5));
+                // The queue is paged: a Page envelope, not the raw array.
+                .andExpect(jsonPath("$.data.content[0].id").value(5))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -2611,7 +2617,8 @@ class AdminControllerIntegrationTest {
         msg.setSender(learnerUser);
         msg.setCreatedAt(OffsetDateTime.now());
 
-        when(chatMessageRepository.findByBookingIdOrderByCreatedAtAsc(1L))
+        when(chatMessageRepository.findByBookingIdOrderByCreatedAtDesc(eq(1L),
+                any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(msg));
 
         mockMvc.perform(get("/api/v1/admin/conversations/booking/1/messages")
@@ -2636,7 +2643,8 @@ class AdminControllerIntegrationTest {
         msg.setReadByRecipient(false);
         msg.setCreatedAt(OffsetDateTime.now());
 
-        when(directMessageRepository.findByConversationIdOrderByCreatedAtAsc(5L))
+        when(directMessageRepository.findByConversationIdOrderByCreatedAtDesc(eq(5L),
+                any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(msg));
 
         mockMvc.perform(get("/api/v1/admin/conversations/direct/5/messages")

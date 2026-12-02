@@ -138,6 +138,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
             }
         } catch (RuntimeException ex) {
+            if (ex instanceof io.jsonwebtoken.JwtException jwtException) {
+                LOG.debug("JWT validation failed", jwtException);
+            } else {
+                LOG.error("Unexpected runtime exception while authenticating JWT", ex);
+            }
             SecurityContextHolder.clearContext();
         }
 
@@ -178,8 +183,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private String resolveAccessToken(HttpServletRequest request) {
         // The Authorization Bearer header takes priority over cookies because
         // it carries the most recently issued token (e.g. after an account switch).
-        // Cookies are checked as a fallback for WebSocket connections or OAuth
-        // flows that may not include an explicit Bearer header.
+        // Cookies are checked as a fallback ONLY for the WebSocket endpoints, where
+        // the browser cannot attach an Authorization header to the upgrade request.
         String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (authHeader != null && authHeader.startsWith("Bearer ")
                 && !authHeader.substring(7).trim().isBlank()) {
@@ -188,11 +193,32 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String cookieToken = resolveTokenFromCookie(request);
         if (cookieToken != null && !cookieToken.isBlank()
+                && isCookieAuthPath(request)
                 && isCookieOriginTrusted(request)) {
             return cookieToken;
         }
 
         return null;
+    }
+
+    /**
+     * The httpOnly access_token cookie is a WebSocket/OAuth convenience, never an
+     * API credential. CSRF protection is disabled for this JWT SPA, so honouring
+     * the cookie on /api/** would turn every state-changing endpoint into a
+     * cookie-replay surface (the same-origin header check is a mitigation, not a
+     * CSRF token). API calls must present the Authorization header; the SPA does
+     * exactly that, and refresh is a cookie-only POST to /auth/refresh.
+     */
+    private boolean isCookieAuthPath(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path == null) {
+            return false;
+        }
+        String contextPath = request.getContextPath();
+        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        return path.equals("/ws") || path.startsWith("/ws/");
     }
 
     /**

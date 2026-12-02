@@ -1,5 +1,6 @@
 package com.mentorly.review;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
@@ -66,7 +67,7 @@ public class ReviewService {
         }
 
         Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
 
         if (!booking.getLearner().getId().equals(learner.getId())) {
             throw new IllegalArgumentException("You can only review your own bookings");
@@ -79,7 +80,7 @@ public class ReviewService {
         }
 
         User mentor = userRepository.findById(mentorId)
-                .orElseThrow(() -> new IllegalArgumentException("Mentor not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Mentor not found"));
 
         if (!booking.getSession().getMentor().getId().equals(mentor.getId())) {
             throw new IllegalArgumentException("Booking does not belong to this mentor");
@@ -118,16 +119,20 @@ public class ReviewService {
      * for cache operation".)
      */
     @Transactional
-    public LearnerReview createLearnerReview(User mentor, Long bookingId, Long learnerId,
+    public LearnerReview createLearnerReview(User mentor, Long bookingId,
             Integer rating, String comment) {
         profileCompletionGuard.requireProfileCompleted(mentor,
                 "Please complete your profile before writing reviews.");
 
         Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
 
-        User learner = userRepository.findById(learnerId)
-                .orElseThrow(() -> new IllegalArgumentException("Learner not found"));
+        // The reviewed learner is whoever the booking belongs to. Taking a
+        // learner id from the request let a mentor review an unrelated account.
+        User learner = booking.getLearner();
+        if (learner == null) {
+            throw new ResourceNotFoundException("Learner not found");
+        }
 
         if (!booking.getSession().getMentor().getId().equals(mentor.getId())) {
             throw new IllegalArgumentException("Only the mentor from this booking can submit learner review");
@@ -176,7 +181,7 @@ public class ReviewService {
     @CacheEvict(value = "mentorReviews", allEntries = true)
     public MentorReview replyToReview(User mentor, Long reviewId, String replyText) {
         MentorReview review = mentorReviewRepository.findById(reviewId)
-                .orElseThrow(() -> new IllegalArgumentException("Review not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Review not found"));
 
         if (!review.getMentor().getId().equals(mentor.getId())) {
             throw new IllegalArgumentException("You can only reply to your own reviews");
@@ -252,11 +257,6 @@ public class ReviewService {
      * Get bookings eligible for mentor review (learner's completed sessions with a mentor).
      */
     public List<EligibleBookingResponse> getEligibleBookingsForMentorReview(User learner, Long mentorId) {
-        Set<PaymentStatus> successStatuses = Set.of(
-                PaymentStatus.ESCROWED,
-                PaymentStatus.RELEASED,
-                PaymentStatus.COMPLETED);
-
         List<Booking> completed = bookingRepository
                 .findByLearnerIdAndSessionMentorIdAndBookingStatusOrderByCreatedAtDesc(
                         learner.getId(), mentorId, BookingStatus.COMPLETED);
@@ -266,7 +266,7 @@ public class ReviewService {
         return completed.stream()
                 .filter(booking -> !reviewed.contains(booking.getId()))
                 .filter(booking -> booking.getPaymentStatus() != null
-                        && successStatuses.contains(booking.getPaymentStatus()))
+                        && booking.getPaymentStatus().grantsSessionAccess())
                 .map(EligibleBookingResponse::from)
                 .toList();
     }
@@ -312,7 +312,7 @@ public class ReviewService {
     @Cacheable(value = "mentorReviews", key = "T(java.lang.String).format('%d:%d:%d', #mentorId, #page, #size)")
     public ReviewSummaryResponse getMentorReviews(Long mentorId, int page, int size) {
         log.debug("CACHE MISS: fetching mentor reviews from database (mentorId={}, page={})", mentorId, page);
-        Pageable pageable = PageRequest.of(page, Math.min(size, 100),
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100),
                 Sort.by(Sort.Direction.DESC, "createdAt"));
 
         Page<MentorReview> pageResult = mentorReviewRepository

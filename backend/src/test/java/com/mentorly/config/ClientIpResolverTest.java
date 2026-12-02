@@ -55,6 +55,32 @@ class ClientIpResolverTest {
     }
 
     @Test
+    void trustedProxy_withTwoHopsSkipsTheInnerProxyEntry() {
+        // browser -> edge -> nginx -> app: the right-most entry is nginx's peer and
+        // the second from the right is the client.
+        ClientIpResolver resolver = new ClientIpResolver(true, 2);
+        HttpServletRequest req = request("10.0.0.5", "203.0.113.9, 10.0.0.1", "10.0.0.1");
+        assertThat(resolver.resolve(req)).isEqualTo("203.0.113.9");
+    }
+
+    @Test
+    void trustedProxy_withThreeHopsIgnoresSpoofedLeftMostValue() {
+        // Render topology: browser -> Render edge -> nginx -> API -> Render edge.
+        // The attacker-supplied 6.6.6.6 on the left must never be selected.
+        ClientIpResolver resolver = new ClientIpResolver(true, 3);
+        HttpServletRequest req = request("10.0.0.5",
+                "6.6.6.6, 198.51.100.7, 10.0.0.2, 10.0.0.1", "10.0.0.1");
+        assertThat(resolver.resolve(req)).isEqualTo("198.51.100.7");
+    }
+
+    @Test
+    void trustedProxy_fallsBackSafelyWhenTheHeaderIsShorterThanTheHops() {
+        ClientIpResolver resolver = new ClientIpResolver(true, 3);
+        HttpServletRequest req = request("10.0.0.5", "203.0.113.9", null);
+        assertThat(resolver.resolve(req)).isEqualTo("203.0.113.9");
+    }
+
+    @Test
     void nullRequestReturnsUnknown() {
         assertThat(new ClientIpResolver(false).resolve(null)).isEqualTo("unknown");
     }

@@ -1,5 +1,6 @@
 package com.mentorly.safety;
 
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -13,5 +14,6 @@ public interface UserBlockRepository extends JpaRepository<UserBlock, Long> {
 
     Optional<UserBlock> findByBlockerIdAndBlockedId(Long blockerId, Long blockedId);
 
+    @EntityGraph(attributePaths = {"blocker", "blocked"})
     List<UserBlock> findByBlockerId(Long blockerId);
 }

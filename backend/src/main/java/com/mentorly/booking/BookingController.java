@@ -4,6 +4,7 @@ import com.mentorly.booking.dto.BookingListItemResponse;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.ApiClientException;
 import com.mentorly.common.ProfileCompletionGuard;
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.notification.EmailNotificationService;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRole;
@@ -17,6 +18,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -73,8 +75,34 @@ public class BookingController {
                                 bookings.map(booking -> BookingListItemResponse.from(booking, currentUser)));
         }
 
+        /**
+         * One booking by id, readable by its learner, its mentor and admins.
+         *
+         * <p>The SPA polls this to learn a booking's payment status when the
+         * payment-intent call failed and it has no payment id yet.
+         */
+        @GetMapping("/{id}")
+        @Transactional(readOnly = true)
+        public ApiResponse<BookingListItemResponse> get(
+                        @AuthenticationPrincipal User currentUser,
+                        @PathVariable @Min(1) Long id) {
+                Booking booking = bookingRepository.findById(id)
+                                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
+                User mentor = booking.getSession() != null ? booking.getSession().getMentor() : null;
+                boolean canRead = currentUser.getRole() == UserRole.ADMIN
+                                || (booking.getLearner() != null
+                                                && currentUser.getId().equals(booking.getLearner().getId()))
+                                || (mentor != null && currentUser.getId().equals(mentor.getId()));
+                if (!canRead) {
+                        // Same answer as a missing row: booking ids stay unenumerable.
+                        throw new ResourceNotFoundException("Booking not found");
+                }
+                return new ApiResponse<>("Booking fetched",
+                                BookingListItemResponse.from(booking, currentUser));
+        }
+
         @PostMapping
-        public ApiResponse<Booking> create(
+        public ApiResponse<BookingListItemResponse> create(
                         @AuthenticationPrincipal User learner,
                         @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
                         @Valid @RequestBody BookingRequest req) {
@@ -88,7 +116,7 @@ public class BookingController {
                         incrementCounter("booking.create.success");
                         logBookingCreateOutcome("success", learner.getId(), req.sessionId(), idempotencyKey,
                                         "booking_created");
-                        return new ApiResponse<>("Booking created", saved);
+                        return new ApiResponse<>("Booking created", BookingListItemResponse.from(saved, learner));
                 } catch (IllegalArgumentException ex) {
                         String reason = ex.getMessage();
                         if (reason != null && reason.contains("idempotency")) {
@@ -111,48 +139,48 @@ public class BookingController {
         }
 
         @PostMapping("/{id}/confirm")
-        public ApiResponse<Booking> confirmBooking(
+        public ApiResponse<BookingListItemResponse> confirmBooking(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id) {
                 profileCompletionGuard.requireProfileCompleted(currentUser,
                                 "Please complete your profile before managing bookings.");
                 Booking saved = bookingLifecycleService.confirmBooking(id, currentUser);
-                return new ApiResponse<>("Booking confirmed", saved);
+                return new ApiResponse<>("Booking confirmed", BookingListItemResponse.from(saved, currentUser));
         }
 
         @PostMapping("/{id}/start")
-        public ApiResponse<Booking> startBooking(
+        public ApiResponse<BookingListItemResponse> startBooking(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id) {
                 profileCompletionGuard.requireProfileCompleted(currentUser,
                                 "Please complete your profile before managing bookings.");
                 Booking saved = bookingLifecycleService.startBooking(id, currentUser);
-                return new ApiResponse<>("Booking started", saved);
+                return new ApiResponse<>("Booking started", BookingListItemResponse.from(saved, currentUser));
         }
 
         @PostMapping("/{id}/mentor-join")
-        public ApiResponse<Booking> mentorJoin(
+        public ApiResponse<BookingListItemResponse> mentorJoin(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id) {
                 Booking saved = bookingLifecycleService.recordMentorJoin(id, currentUser);
-                return new ApiResponse<>("Mentor join recorded", saved);
+                return new ApiResponse<>("Mentor join recorded", BookingListItemResponse.from(saved, currentUser));
         }
 
         @PostMapping("/{id}/confirm-completion")
-        public ApiResponse<Booking> confirmCompletion(
+        public ApiResponse<BookingListItemResponse> confirmCompletion(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id) {
                 Booking saved = bookingLifecycleService.confirmSessionCompletion(id, currentUser);
-                return new ApiResponse<>("Completion confirmed", saved);
+                return new ApiResponse<>("Completion confirmed", BookingListItemResponse.from(saved, currentUser));
         }
 
         @PostMapping("/{id}/dispute-completion")
-        public ApiResponse<Booking> disputeCompletion(
+        public ApiResponse<BookingListItemResponse> disputeCompletion(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id,
                         @Valid @RequestBody DisputeCompletionRequest req) {
                 Booking saved = bookingLifecycleService.disputeSessionCompletion(id, currentUser, req.reason());
-                return new ApiResponse<>("Dispute filed", saved);
+                return new ApiResponse<>("Dispute filed", BookingListItemResponse.from(saved, currentUser));
         }
 
         /**
@@ -162,7 +190,7 @@ public class BookingController {
          * unilateral completion used by dispute resolution.
          */
         @PostMapping("/{id}/complete")
-        public ApiResponse<Booking> completeBooking(
+        public ApiResponse<BookingListItemResponse> completeBooking(
             @AuthenticationPrincipal User currentUser,
             @PathVariable @NotNull @Min(1) Long id) {
         profileCompletionGuard.requireProfileCompleted(currentUser,
@@ -173,41 +201,41 @@ public class BookingController {
                     saved.getLearner(),
                     saved.getSession().getMentor(),
                     saved.getSession());
-            return new ApiResponse<>("Booking completed", saved);
+            return new ApiResponse<>("Booking completed", BookingListItemResponse.from(saved, currentUser));
         }
-        return new ApiResponse<>("Completion recorded", saved);
+        return new ApiResponse<>("Completion recorded", BookingListItemResponse.from(saved, currentUser));
     }
 
         @PostMapping("/{id}/cancel")
-        public ApiResponse<Booking> cancelBooking(
+        public ApiResponse<BookingListItemResponse> cancelBooking(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id) {
                 profileCompletionGuard.requireProfileCompleted(currentUser,
                                 "Please complete your profile before managing bookings.");
                 Booking saved = bookingLifecycleService.cancelBooking(id, currentUser);
-                return new ApiResponse<>("Booking cancelled", saved);
+                return new ApiResponse<>("Booking cancelled", BookingListItemResponse.from(saved, currentUser));
         }
 
         @PostMapping("/{id}/reschedule")
-        public ApiResponse<Booking> requestReschedule(
+        public ApiResponse<BookingListItemResponse> requestReschedule(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id,
                         @Valid @RequestBody RescheduleRequest req) {
                 profileCompletionGuard.requireProfileCompleted(currentUser,
                                 "Please complete your profile before managing bookings.");
                 Booking saved = bookingLifecycleService.requestReschedule(id, currentUser, req.newStartTime(), req.newEndTime(), req.reason());
-                return new ApiResponse<>("Reschedule requested", saved);
+                return new ApiResponse<>("Reschedule requested", BookingListItemResponse.from(saved, currentUser));
         }
 
         @PatchMapping("/{id}/status")
-        public ApiResponse<Booking> updateStatus(
+        public ApiResponse<BookingListItemResponse> updateStatus(
                         @AuthenticationPrincipal User currentUser,
                         @PathVariable @NotNull @Min(1) Long id,
                         @Valid @RequestBody StatusUpdateRequest req) {
                 profileCompletionGuard.requireProfileCompleted(currentUser,
                                 "Please complete your profile before managing bookings.");
                 Booking saved = bookingLifecycleService.handleStatusUpdate(id, currentUser, req.status(), emailService);
-                return new ApiResponse<>("Status updated", saved);
+                return new ApiResponse<>("Status updated", BookingListItemResponse.from(saved, currentUser));
         }
 
 

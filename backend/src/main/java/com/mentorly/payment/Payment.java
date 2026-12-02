@@ -77,6 +77,15 @@ public class Payment {
     @Column(nullable = false)
     private PaymentStatus status = PaymentStatus.INITIATED;
 
+    /**
+     * How much of {@link #amount} was returned to the learner. Equal to the full
+     * amount for a normal refund, less for a late-cancellation partial refund,
+     * and zero for an uncaptured intent that was simply closed. Null on payments
+     * that were never refunded.
+     */
+    @Column(name = "refunded_amount", precision = 12, scale = 2)
+    private BigDecimal refundedAmount;
+
     @Builder.Default
     @Column(nullable = false)
     private String gateway = "razorpay";

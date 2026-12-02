@@ -58,7 +58,9 @@ public class OtpService {
         // Send OTP email
         sendOtpEmail(email, otp);
 
-        log.info("OTP generated for email={}, otpPrefix={}", email, otp.substring(0, 3));
+        // Never log any part of the code: three of six digits plus the address
+        // cuts the guessing space a thousandfold for anyone reading the logs.
+        log.info("OTP generated for email={}", email);
         return otp;
     }
 

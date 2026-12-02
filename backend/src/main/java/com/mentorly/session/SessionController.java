@@ -8,7 +8,10 @@ import com.mentorly.common.ApiResponse;
 import com.mentorly.common.ProfileCompletionGuard;
 import com.mentorly.common.exception.BadRequestException;
 import com.mentorly.common.exception.ResourceNotFoundException;
+import com.mentorly.common.LedgerText;
+import com.mentorly.session.dto.LearnerSummary;
 import com.mentorly.notification.NotificationService;
+import com.mentorly.session.dto.SessionResponse;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
@@ -32,10 +35,12 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * REST controller exposing session endpoints.
@@ -51,6 +56,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class SessionController {
 
+    /** Upper bound for list endpoints that accept a page size. */
+    private static final int MAX_LIST_PAGE_SIZE = 100;
+
     private final SessionRepository sessionRepository;
     private final UserRepository userRepository;
     private final BookingRepository bookingRepository;
@@ -60,13 +68,23 @@ public class SessionController {
     private final NotificationService notificationService;
     private final ProfileCompletionGuard profileCompletionGuard;
 
+    private static final BigDecimal MAX_PRICE_AMOUNT = new BigDecimal("100000");
+    /** Keeps generated notification text well inside the column/transport limits. */
+    private static final int MAX_NOTIFICATION_TEXT_LENGTH = 500;
+    /** Longest cancellation/reschedule window a mentor may set (30 days). */
+    private static final int MAX_WINDOW_HOURS = 720;
+    private static final int MAX_TITLE_LENGTH = 150;
+    private static final int MAX_DESCRIPTION_LENGTH = 5000;
+    /** Matches {@code sessions.meeting_link VARCHAR(500)}. */
+    private static final int MAX_MEETING_LINK_LENGTH = 500;
+
     /** Booking states that permanently claim a session slot (incl. COMPLETED — a finished session is never re-bookable). */
     private static final List<BookingStatus> CLAIMED_STATUSES = List.of(
             BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACCEPTED,
             BookingStatus.IN_PROGRESS, BookingStatus.RESCHEDULE_REQUESTED, BookingStatus.COMPLETED);
 
     @GetMapping
-    public ApiResponse<Page<SkillSession>> list(
+    public ApiResponse<Page<SessionResponse>> list(
             @AuthenticationPrincipal User currentUser,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
@@ -76,16 +94,18 @@ public class SessionController {
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 100)));
         if (currentUser.getRole() == UserRole.ADMIN) {
             return new ApiResponse<>("Sessions fetched",
-                    sessionRepository.findByFilters(null, null, pageable));
+                    toResponsePage(sessionRepository.findByFilters(null, null, pageable), currentUser));
         }
         if (currentUser.getRole() == UserRole.MENTOR) {
             Page<SkillSession> sessions = sessionRepository.findByMentorId(currentUser.getId(), pageable);
             enrichWithBookingSnapshot(sessions.getContent());
-            return new ApiResponse<>("Sessions fetched", sessions);
+            return new ApiResponse<>("Sessions fetched", toResponsePage(sessions, currentUser));
         }
         if (currentUser.getRole() == UserRole.LEARNER) {
             return new ApiResponse<>("Sessions fetched",
-                    sessionRepository.findByLearnerIdOrderByBookingCreatedAtDesc(currentUser.getId(), pageable));
+                    toResponsePage(sessionRepository
+                            .findByLearnerIdOrderByBookingCreatedAtDesc(currentUser.getId(), pageable),
+                            currentUser));
         }
         throw new IllegalArgumentException("User role not permitted to view sessions");
     }
@@ -95,7 +115,7 @@ public class SessionController {
      * (not booked, not cancelled, not completed, in the future).
      */
     @GetMapping("/public")
-    public ApiResponse<Page<SkillSession>> listPublicSessions(
+    public ApiResponse<Page<SessionResponse>> listPublicSessions(
             @AuthenticationPrincipal User currentUser,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
@@ -104,7 +124,8 @@ public class SessionController {
         }
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 100)));
         return new ApiResponse<>("Available public sessions fetched",
-                sessionRepository.findAvailablePublicSessions(OffsetDateTime.now(), CLAIMED_STATUSES, pageable));
+                toResponsePage(sessionRepository.findAvailablePublicSessions(
+                        OffsetDateTime.now(), CLAIMED_STATUSES, pageable), currentUser));
     }
 
     /**
@@ -116,23 +137,29 @@ public class SessionController {
      * </ul>
      */
     @GetMapping("/private")
-    public ApiResponse<List<SkillSession>> listPrivateSessions(@AuthenticationPrincipal User currentUser) {
+    public ApiResponse<Page<SessionResponse>> listPrivateSessions(
+            @AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         if (currentUser == null) {
             throw new IllegalArgumentException("Authentication required");
         }
+        Pageable pageable = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_LIST_PAGE_SIZE));
+
+        Page<SkillSession> sessions;
         if (currentUser.getRole() == UserRole.LEARNER) {
-            return new ApiResponse<>("Private sessions fetched",
-                    sessionRepository.findAvailablePrivateSessionsForLearner(
-                            currentUser.getId(), OffsetDateTime.now(), CLAIMED_STATUSES));
+            sessions = sessionRepository.findAvailablePrivateSessionsForLearner(
+                    currentUser.getId(), OffsetDateTime.now(), CLAIMED_STATUSES, pageable);
+        } else if (currentUser.getRole() == UserRole.MENTOR) {
+            sessions = sessionRepository.findByMentorIdAndSessionType(
+                    currentUser.getId(), SessionType.PRIVATE, pageable);
+        } else {
+            // Admin: every private session, one page at a time.
+            sessions = sessionRepository.findBySessionType(SessionType.PRIVATE, pageable);
         }
-        if (currentUser.getRole() == UserRole.MENTOR) {
-            return new ApiResponse<>("Private sessions fetched",
-                    sessionRepository.findByMentorIdAndSessionType(currentUser.getId(), SessionType.PRIVATE));
-        }
-        // Admin: all private sessions.
-        List<SkillSession> privates = sessionRepository
-                .findBySessionType(SessionType.PRIVATE, PageRequest.of(0, 500)).getContent();
-        return new ApiResponse<>("Private sessions fetched", privates);
+        return new ApiResponse<>("Private sessions fetched",
+                sessions.map(session -> toResponse(session, currentUser)));
     }
 
     /**
@@ -140,7 +167,7 @@ public class SessionController {
      * or email). Mentors only — learners must never discover private targets.
      */
     @GetMapping("/learners")
-    public ApiResponse<Page<User>> searchLearners(
+    public ApiResponse<Page<LearnerSummary>> searchLearners(
             @AuthenticationPrincipal User mentor,
             @RequestParam(value = "q", required = false) String q,
             @RequestParam(defaultValue = "0") int page,
@@ -150,12 +177,14 @@ public class SessionController {
         }
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 50)));
         String query = (q == null || q.isBlank()) ? null : q.trim();
+        // Summary DTO: the picker needs a name, handle, avatar and email only.
         return new ApiResponse<>("Learners fetched",
-                userRepository.findByFilters(UserRole.LEARNER, query, pageable));
+                userRepository.findByFilters(UserRole.LEARNER, query, pageable)
+                        .map(LearnerSummary::from));
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<SkillSession> get(@PathVariable Long id, @AuthenticationPrincipal User currentUser) {
+    public ApiResponse<SessionResponse> get(@PathVariable Long id, @AuthenticationPrincipal User currentUser) {
         SkillSession session = sessionRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
 
@@ -170,12 +199,14 @@ public class SessionController {
         if (isMentorUnavailableForPublicView(session, currentUser)) {
             throw new ResourceNotFoundException("Session not found");
         }
-        return new ApiResponse<>("Session fetched", session);
+        return new ApiResponse<>("Session fetched", toResponse(session, currentUser));
     }
 
     @GetMapping("/mentor/{mentorId}")
-    public ApiResponse<List<SkillSession>> listMentorSessions(@PathVariable Long mentorId,
-            @AuthenticationPrincipal User currentUser) {
+    public ApiResponse<List<SessionResponse>> listMentorSessions(@PathVariable Long mentorId,
+            @AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         // A suspended/deleted mentor's catalogue disappears from the public
         // profile; admins can still inspect it.
         boolean mentorUnavailable = userRepository.findById(mentorId)
@@ -186,9 +217,10 @@ public class SessionController {
         }
         // Public profile listing: only currently available PUBLIC sessions.
         // Private sessions and already-booked sessions never surface here.
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
         List<SkillSession> sessions = sessionRepository.findAvailablePublicSessionsByMentorId(
-                mentorId, OffsetDateTime.now(), CLAIMED_STATUSES);
-        return new ApiResponse<>("Mentor sessions fetched", sessions);
+                mentorId, OffsetDateTime.now(), CLAIMED_STATUSES, pageable);
+        return new ApiResponse<>("Mentor sessions fetched", toResponseList(sessions, currentUser));
     }
 
     /**
@@ -207,7 +239,7 @@ public class SessionController {
     }
 
     @PostMapping
-    public ApiResponse<SkillSession> create(@AuthenticationPrincipal User mentor,
+    public ApiResponse<SessionResponse> create(@AuthenticationPrincipal User mentor,
             @RequestBody CreateSessionRequest req) {
         // Mandatory onboarding gate — mentors must complete their profile first.
         profileCompletionGuard.requireProfileCompleted(mentor,
@@ -219,6 +251,7 @@ public class SessionController {
                             + "until an admin approves your profile. Estimated review time: 24–48 hours.");
         }
         validateCreateRequest(req);
+        requireFutureStart(req.startTime(), "Start time must be in the future");
         SessionType type = parseSessionType(req.sessionType());
         User targetLearner = null;
         if (type == SessionType.PRIVATE) {
@@ -255,12 +288,12 @@ public class SessionController {
             notifyPublicSessionSubscribers(mentor, saved);
         }
 
-        return new ApiResponse<>("Session created", saved);
+        return new ApiResponse<>("Session created", toResponse(saved, mentor));
     }
 
     @PatchMapping("/{id}")
     @Transactional
-    public ApiResponse<SkillSession> update(
+    public ApiResponse<SessionResponse> update(
             @PathVariable Long id,
             @AuthenticationPrincipal User mentor,
             @RequestBody CreateSessionRequest req) {
@@ -280,9 +313,31 @@ public class SessionController {
             throw new IllegalArgumentException("Only the mentor who created this session can update it");
         }
 
+        // Stale-write guard: the client sends the version it rendered. If the row
+        // has moved on (another tab, another device), reject instead of silently
+        // overwriting the newer edit. A null version keeps older clients working.
+        if (req.version() != null && session.getVersion() != null
+                && !req.version().equals(session.getVersion())) {
+            throw new com.mentorly.common.exception.ConflictException(
+                    "This session was changed in another tab or device. Reload it and try again.");
+        }
+
         SessionType currentType = session.getSessionType() == null ? SessionType.PUBLIC : session.getSessionType();
         boolean changingVisibility = newType != currentType;
         boolean claimed = hasClaimedBooking(session.getId());
+        String normalizedLink = normalizeHttpUrl(req.meetingLink());
+
+        boolean startChanged = !sameInstant(session.getStartTime(), req.startTime());
+        boolean endChanged = !sameInstant(session.getEndTime(), req.endTime());
+        boolean priceChanged = !sameMoney(session.getPriceAmount(), req.priceAmount());
+        boolean titleChanged = !java.util.Objects.equals(session.getTitle(), req.title());
+        boolean linkChanged = !java.util.Objects.equals(session.getMeetingLink(), normalizedLink);
+
+        // The future-start rule only applies when the time actually moves: an
+        // already-started session must stay editable (title, description, link).
+        if (startChanged) {
+            requireFutureStart(req.startTime(), "Start time must be in the future");
+        }
 
         if (claimed) {
             // A booked session's visibility cannot change, and its target learner
@@ -296,6 +351,18 @@ public class SessionController {
                     && !req.targetLearnerId().equals(currentTarget)) {
                 throw new BadRequestException(
                         "This session is already booked — the target learner cannot be changed.");
+            }
+            // Money and timing are part of the deal the learner agreed to. Silently
+            // moving them after a booking (or dropping the price after escrow was
+            // held) is never acceptable — the reschedule flow handles time changes.
+            if (priceChanged) {
+                throw new BadRequestException(
+                        "This session is already booked — its price cannot be changed.");
+            }
+            if (startChanged || endChanged) {
+                throw new BadRequestException(
+                        "This session is already booked — its start and end time cannot be changed. "
+                                + "Use the reschedule flow instead.");
             }
         }
 
@@ -320,13 +387,23 @@ public class SessionController {
         session.setStartTime(req.startTime());
         session.setEndTime(req.endTime());
         session.setPriceAmount(req.priceAmount());
-        session.setMeetingLink(normalizeHttpUrl(req.meetingLink()));
+        session.setMeetingLink(normalizedLink);
         session.setCancellationWindowHours(req.cancellationWindowHours() == null ? 24 : req.cancellationWindowHours());
         session.setRescheduleWindowHours(req.rescheduleWindowHours() == null ? 12 : req.rescheduleWindowHours());
-        session.setMaxParticipants(1);
+        // Capacity is not part of the edit payload, so keep the stored value
+        // instead of hard-resetting it to 1 on every unrelated edit (which would
+        // silently erase any value a group-session feature wrote).
+        if (session.getMaxParticipants() == null || session.getMaxParticipants() < 1) {
+            session.setMaxParticipants(1);
+        }
         session.setUpdatedAt(OffsetDateTime.now());
 
         SkillSession saved = sessionRepository.save(session);
+
+        // A booked learner must hear about anything visible that changed.
+        if (claimed && (titleChanged || linkChanged)) {
+            notifyClaimingLearner(saved, mentor, titleChanged, linkChanged);
+        }
 
         if (newType == SessionType.PRIVATE && targetLearner != null) {
             notificationService.notifyUser(
@@ -338,11 +415,11 @@ public class SessionController {
                     saved.getId());
         }
 
-        return new ApiResponse<>("Session updated", saved);
+        return new ApiResponse<>("Session updated", toResponse(saved, mentor));
     }
 
     @PatchMapping("/{id}/meeting-link")
-    public ApiResponse<SkillSession> updateMeetingLink(
+    public ApiResponse<SessionResponse> updateMeetingLink(
             @PathVariable Long id,
             @AuthenticationPrincipal User currentUser,
             @RequestBody UpdateMeetingLinkRequest req) {
@@ -360,8 +437,14 @@ public class SessionController {
             throw new IllegalArgumentException("Only mentor can update meeting link");
         }
 
+        String previousLink = session.getMeetingLink();
         session.setMeetingLink(normalizeHttpUrl(req.meetingLink()));
-        return new ApiResponse<>("Meeting link updated", sessionRepository.save(session));
+        SkillSession saved = sessionRepository.save(session);
+        if (!java.util.Objects.equals(previousLink, saved.getMeetingLink())
+                && hasClaimedBooking(saved.getId())) {
+            notifyClaimingLearner(saved, currentUser, false, true);
+        }
+        return new ApiResponse<>("Meeting link updated", toResponse(saved, currentUser));
     }
 
     /**
@@ -373,7 +456,7 @@ public class SessionController {
      */
     @PostMapping("/{id}/cancel")
     @Transactional
-    public ApiResponse<SkillSession> cancel(
+    public ApiResponse<SessionResponse> cancel(
             @PathVariable Long id,
             @AuthenticationPrincipal User currentUser) {
         SkillSession session = sessionRepository.findByIdWithLock(id)
@@ -417,7 +500,7 @@ public class SessionController {
                     saved.getId());
         }
 
-        return new ApiResponse<>("Session cancelled", saved);
+        return new ApiResponse<>("Session cancelled", toResponse(saved, currentUser));
     }
 
     @DeleteMapping("/{id}")
@@ -443,6 +526,20 @@ public class SessionController {
         if (req.title() == null || req.title().isBlank()) {
             throw new BadRequestException("Session title is required");
         }
+        // Length limits keep the title out of the wallet ledger's description
+        // column (see LedgerText) and stop oversized payloads reaching the DB.
+        if (req.title().length() > MAX_TITLE_LENGTH) {
+            throw new BadRequestException(
+                    "Session title must be at most " + MAX_TITLE_LENGTH + " characters");
+        }
+        if (req.description() != null && req.description().length() > MAX_DESCRIPTION_LENGTH) {
+            throw new BadRequestException(
+                    "Session description must be at most " + MAX_DESCRIPTION_LENGTH + " characters");
+        }
+        if (req.meetingLink() != null && req.meetingLink().length() > MAX_MEETING_LINK_LENGTH) {
+            throw new BadRequestException(
+                    "Meeting link must be at most " + MAX_MEETING_LINK_LENGTH + " characters");
+        }
         if (req.startTime() == null) {
             throw new BadRequestException("Start time is required");
         }
@@ -452,12 +549,84 @@ public class SessionController {
         if (!req.endTime().isAfter(req.startTime())) {
             throw new BadRequestException("End time must be after start time");
         }
-        if (req.startTime().isBefore(OffsetDateTime.now())) {
-            throw new BadRequestException("Start time must be in the future");
-        }
         if (req.priceAmount() == null || req.priceAmount().compareTo(BigDecimal.ZERO) < 0) {
             throw new BadRequestException("Price must be 0 or greater");
         }
+        // More than 2 decimals makes movePointRight(2).longValueExact() throw while
+        // charging the learner (a 500 on checkout), so reject it at the source.
+        if (req.priceAmount().scale() > 2) {
+            throw new BadRequestException("Price must have at most 2 decimal places");
+        }
+        if (req.priceAmount().compareTo(MAX_PRICE_AMOUNT) > 0) {
+            throw new BadRequestException(
+                    "Price must be " + MAX_PRICE_AMOUNT.toPlainString() + " or less");
+        }
+        validateWindowHours(req.cancellationWindowHours(), "Cancellation window");
+        validateWindowHours(req.rescheduleWindowHours(), "Reschedule window");
+    }
+
+    /**
+     * Window hours feed the cancellation and reschedule rules directly, so they
+     * are validated here rather than trusted: a negative value would move the
+     * cancellation cutoff after the session (every cancellation a full refund)
+     * and break the reschedule guard.
+     */
+    private static void validateWindowHours(Integer hours, String label) {
+        if (hours == null) {
+            return;
+        }
+        if (hours < 0) {
+            throw new BadRequestException(label + " cannot be negative");
+        }
+        if (hours > MAX_WINDOW_HOURS) {
+            throw new BadRequestException(label + " must be " + MAX_WINDOW_HOURS
+                    + " hours or less");
+        }
+    }
+
+    private static void requireFutureStart(OffsetDateTime startTime, String message) {
+        if (startTime != null && startTime.isBefore(OffsetDateTime.now())) {
+            throw new BadRequestException(message);
+        }
+    }
+
+    private static boolean sameInstant(OffsetDateTime a, OffsetDateTime b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return a.toInstant().equals(b.toInstant());
+    }
+
+    private static boolean sameMoney(BigDecimal a, BigDecimal b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return a.compareTo(b) == 0;
+    }
+
+    /**
+     * Tells the learner holding this session's slot that its title and/or meeting
+     * link changed. Notification text is truncated so a long title cannot break
+     * the write.
+     */
+    private void notifyClaimingLearner(SkillSession session, User mentor, boolean titleChanged,
+            boolean linkChanged) {
+        bookingRepository.findBySessionIdAndBookingStatusIn(session.getId(), CLAIMED_STATUSES)
+                .stream()
+                .filter(b -> b.getLearner() != null)
+                .findFirst()
+                .ifPresent(b -> {
+                    String what = titleChanged && linkChanged ? "title and meeting link"
+                            : titleChanged ? "title" : "meeting link";
+                    notificationService.notifyUser(
+                            b.getLearner().getId(),
+                            "SESSION_UPDATED",
+                            "Session details updated",
+                            LedgerText.truncate(mentor.getFullName() + " updated the " + what
+                                    + " for \"" + session.getTitle() + "\". Check the session details before joining.",
+                                    MAX_NOTIFICATION_TEXT_LENGTH),
+                            session.getId());
+                });
     }
 
     private static SessionType parseSessionType(String raw) {
@@ -503,6 +672,62 @@ public class SessionController {
         }
         return session.getTargetLearner() != null
                 && session.getTargetLearner().getId().equals(currentUser.getId());
+    }
+
+    /**
+     * Session ids whose {@code meetingLink} the caller may receive: admins see
+     * every link, a mentor sees their own sessions, and a learner sees only the
+     * sessions they hold a paid (escrowed/released/completed) booking for.
+     * One query per page, never per row.
+     */
+    private Set<Long> meetingLinkEntitledSessionIds(List<SkillSession> sessions, User viewer) {
+        if (viewer == null || sessions == null || sessions.isEmpty()) {
+            return Set.of();
+        }
+        if (viewer.getRole() == UserRole.ADMIN) {
+            return sessions.stream().map(SkillSession::getId).collect(Collectors.toSet());
+        }
+        Set<Long> entitled = new HashSet<>();
+        if (viewer.getRole() == UserRole.MENTOR) {
+            for (SkillSession session : sessions) {
+                if (session.getMentor() != null
+                        && session.getMentor().getId().equals(viewer.getId())) {
+                    entitled.add(session.getId());
+                }
+            }
+            return entitled;
+        }
+        List<Long> sessionIds = sessions.stream()
+                .map(SkillSession::getId)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        if (sessionIds.isEmpty()) {
+            return entitled;
+        }
+        bookingRepository.findByLearnerIdAndSessionIdInAndApprovedByAdminTrue(viewer.getId(), sessionIds)
+                .stream()
+                .filter(Booking::hasPaidAccess)
+                .map(booking -> booking.getSession().getId())
+                .forEach(entitled::add);
+        return entitled;
+    }
+
+    private SessionResponse toResponse(SkillSession session, User viewer) {
+        boolean entitled = meetingLinkEntitledSessionIds(List.of(session), viewer)
+                .contains(session.getId());
+        return SessionResponse.from(session, entitled);
+    }
+
+    private Page<SessionResponse> toResponsePage(Page<SkillSession> page, User viewer) {
+        Set<Long> entitled = meetingLinkEntitledSessionIds(page.getContent(), viewer);
+        return page.map(session -> SessionResponse.from(session, entitled.contains(session.getId())));
+    }
+
+    private List<SessionResponse> toResponseList(List<SkillSession> sessions, User viewer) {
+        Set<Long> entitled = meetingLinkEntitledSessionIds(sessions, viewer);
+        return sessions.stream()
+                .map(session -> SessionResponse.from(session, entitled.contains(session.getId())))
+                .toList();
     }
 
     private boolean hasClaimedBooking(Long sessionId) {
@@ -600,7 +825,9 @@ public class SessionController {
             Integer cancellationWindowHours,
             Integer rescheduleWindowHours,
             Integer maxParticipants,
-            Boolean confirmMakePublic) {
+            Boolean confirmMakePublic,
+            /** Version the client last read; null on create and for older clients. */
+            Long version) {
     }
 
 /**

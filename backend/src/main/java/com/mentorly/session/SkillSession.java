@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mentorly.user.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -13,6 +14,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Version;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import lombok.Getter;
@@ -35,7 +37,7 @@ public class SkillSession {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @ManyToOne(optional = false)
+    @ManyToOne(optional = false, fetch = FetchType.LAZY)
     @JoinColumn(name = "mentor_id")
     @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList"})
     private User mentor;
@@ -58,7 +60,7 @@ public class SkillSession {
      * For PRIVATE sessions: the single learner this session was created for.
      * Always {@code null} for PUBLIC sessions.
      */
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "target_learner_id")
     @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList"})
     private User targetLearner;
@@ -86,6 +88,14 @@ public class SkillSession {
     @Column(name = "price_amount", nullable = false)
     private BigDecimal priceAmount;
 
+    /**
+     * Never serialized directly: a paid session's link must only reach the
+     * mentor, an admin, or the learner holding a paid booking. API responses go
+     * through {@link com.mentorly.session.dto.SessionResponse}, which adds the
+     * link back for those callers only. The {@code @JsonIgnore} is the safety net
+     * for any other serializer that might be handed the entity.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     @Column(name = "meeting_link")
     private String meetingLink;
 
@@ -117,13 +127,22 @@ public class SkillSession {
     @Column(name = "session_status")
     private LiveSessionStatus liveSessionStatus = LiveSessionStatus.SCHEDULED;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "created_by")
     @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList"})
     private User createdBy;
 
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
+
+    /**
+     * Optimistic concurrency guard. Two tabs editing the same session used to
+     * silently overwrite each other because the update path took no lock; with
+     * a version column the second save is rejected instead of losing the first.
+     */
+    @Version
+    @Column(name = "version")
+    private Long version;
 
     @Column(name = "updated_at")
     private OffsetDateTime updatedAt = OffsetDateTime.now();

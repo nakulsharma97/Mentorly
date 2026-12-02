@@ -1,5 +1,6 @@
 package com.mentorly.safety;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.notification.NotificationService;
 import com.mentorly.session.SessionRepository;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.security.access.prepost.PreAuthorize;
 
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -32,6 +34,9 @@ import java.util.Locale;
 @RequestMapping("/api/v1/safety")
 @RequiredArgsConstructor
 public class SafetyController {
+
+    /** Hard ceiling for `size` on paged list endpoints. */
+    private static final int MAX_PAGE_SIZE = 100;
 
     /** Canonical report target types. */
     public static final String TYPE_MENTOR = "MENTOR";
@@ -47,7 +52,7 @@ public class SafetyController {
     private final NotificationService notificationService;
 
     @PostMapping("/block/{userId}")
-    public ApiResponse<UserBlock> blockUser(
+    public ApiResponse<com.mentorly.safety.dto.UserBlockDto> blockUser(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long userId,
             @RequestBody(required = false) BlockRequest req) {
@@ -59,13 +64,14 @@ public class SafetyController {
         }
 
         User blocked = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         UserBlock block = new UserBlock();
         block.setBlocker(currentUser);
         block.setBlocked(blocked);
         block.setReason(req == null ? null : req.reason());
-        return new ApiResponse<>("User blocked", blockRepository.save(block));
+        return new ApiResponse<>("User blocked",
+                com.mentorly.safety.dto.UserBlockDto.from(blockRepository.save(block)));
     }
 
     @DeleteMapping("/block/{userId}")
@@ -77,8 +83,12 @@ public class SafetyController {
     }
 
     @GetMapping("/blocked")
-    public ApiResponse<List<UserBlock>> blockedUsers(@AuthenticationPrincipal User currentUser) {
-        return new ApiResponse<>("Blocked users fetched", blockRepository.findByBlockerId(currentUser.getId()));
+    public ApiResponse<List<com.mentorly.safety.dto.UserBlockDto>> blockedUsers(
+            @AuthenticationPrincipal User currentUser) {
+        return new ApiResponse<>("Blocked users fetched",
+                blockRepository.findByBlockerId(currentUser.getId()).stream()
+                        .map(com.mentorly.safety.dto.UserBlockDto::from)
+                        .toList());
     }
 
     /**
@@ -91,7 +101,7 @@ public class SafetyController {
      * must be a valid skill id — its name becomes the label and no user is reported.</p>
      */
     @PostMapping("/report")
-    public ApiResponse<UserReport> reportUser(
+    public ApiResponse<com.mentorly.safety.dto.UserReportDto> reportUser(
             @AuthenticationPrincipal User currentUser,
             @RequestBody CreateReportRequest req) {
         String rawType = req.targetType() == null ? "" : req.targetType().trim().toUpperCase(Locale.ROOT);
@@ -114,7 +124,7 @@ public class SafetyController {
                     throw new IllegalArgumentException("You cannot report yourself");
                 }
                 reported = userRepository.findById(req.reportedUserId())
-                        .orElseThrow(() -> new IllegalArgumentException("Reported user not found"));
+                        .orElseThrow(() -> new ResourceNotFoundException("Reported user not found"));
                 if (TYPE_MENTOR.equals(type) && reported.getRole() != UserRole.MENTOR) {
                     throw new IllegalArgumentException("The reported user is not a mentor");
                 }
@@ -129,7 +139,7 @@ public class SafetyController {
                     throw new IllegalArgumentException("Session id is required");
                 }
                 SkillSession session = sessionRepository.findById(req.targetId())
-                        .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                        .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
                 targetLabel = session.getTitle();
                 reported = session.getMentor();
             }
@@ -138,7 +148,7 @@ public class SafetyController {
                 // catalog pages (which have no id handy) can still report a skill.
                 if (req.targetId() != null) {
                     Skill skill = skillRepository.findById(req.targetId())
-                            .orElseThrow(() -> new IllegalArgumentException("Skill not found"));
+                            .orElseThrow(() -> new ResourceNotFoundException("Skill not found"));
                     targetId = skill.getId();
                     targetLabel = skill.getName();
                 } else {
@@ -188,31 +198,42 @@ public class SafetyController {
             }
         }
 
-        return new ApiResponse<>("Report submitted", saved);
+        return new ApiResponse<>("Report submitted",
+                com.mentorly.safety.dto.UserReportDto.from(saved));
     }
 
     @GetMapping("/reports")
-    public ApiResponse<List<UserReport>> reports(
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<org.springframework.data.domain.Page<com.mentorly.safety.dto.UserReportDto>> reports(
             @AuthenticationPrincipal User currentUser,
             @RequestParam(defaultValue = "false") boolean moderationQueue,
-            @RequestParam(defaultValue = "OPEN") ReportStatus status) {
+            @RequestParam(defaultValue = "OPEN") ReportStatus status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        // Paged: a reporter's history (or the moderation queue) has no natural
+        // bound, and every row used to carry the full reporter/reported entities.
+        org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(
+                Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         if (moderationQueue) {
             ensureAdmin(currentUser);
             return new ApiResponse<>("Moderation queue fetched",
-                    reportRepository.findByStatusOrderByCreatedAtAsc(status));
+                    reportRepository.findByStatusOrderByCreatedAtAsc(status, pageable)
+                            .map(com.mentorly.safety.dto.UserReportDto::fromAdmin));
         }
         return new ApiResponse<>("Your reports fetched",
-                reportRepository.findByReporterIdOrderByCreatedAtDesc(currentUser.getId()));
+                reportRepository.findByReporterIdOrderByCreatedAtDesc(currentUser.getId(), pageable)
+                        .map(com.mentorly.safety.dto.UserReportDto::from));
     }
 
     @PatchMapping("/reports/{id}")
-    public ApiResponse<UserReport> updateReportStatus(
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<com.mentorly.safety.dto.UserReportDto> updateReportStatus(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @RequestBody UpdateReportStatusRequest req) {
         ensureAdmin(currentUser);
         UserReport report = reportRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Report not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
         report.setStatus(req.status());
         report.setUpdatedAt(OffsetDateTime.now());
 
@@ -223,18 +244,20 @@ public class SafetyController {
                 "Report status updated",
                 "Your report status is now " + saved.getStatus().name(),
                 saved.getId());
-        return new ApiResponse<>("Report status updated", saved);
+        return new ApiResponse<>("Report status updated",
+                com.mentorly.safety.dto.UserReportDto.fromAdmin(saved));
     }
 
     @PatchMapping("/reports/{id}/escalate")
-    public ApiResponse<UserReport> escalateReport(
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<com.mentorly.safety.dto.UserReportDto> escalateReport(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @RequestBody EscalateReportRequest req) {
         ensureAdmin(currentUser);
 
         UserReport report = reportRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Report not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
         int level = req.level() == null ? 1 : Math.max(1, Math.min(5, req.level()));
 
         report.setEscalated(true);
@@ -252,7 +275,8 @@ public class SafetyController {
                 "Your report was escalated to level " + level + " and is now under priority review.",
                 saved.getId());
 
-        return new ApiResponse<>("Report escalated", saved);
+        return new ApiResponse<>("Report escalated",
+                com.mentorly.safety.dto.UserReportDto.fromAdmin(saved));
     }
 
     private static void ensureAdmin(User currentUser) {

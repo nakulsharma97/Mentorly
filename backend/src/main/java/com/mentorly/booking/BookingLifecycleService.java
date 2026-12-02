@@ -1,6 +1,8 @@
 package com.mentorly.booking;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.ApiClientException;
+import com.mentorly.common.LedgerText;
 import com.mentorly.common.IdempotencyKeySupport;
 import com.mentorly.certification.CertificationService;
 import com.mentorly.notification.NotificationService;
@@ -55,6 +57,7 @@ public class BookingLifecycleService {
     private final BookingRepository bookingRepository;
     private final PaymentRepository paymentRepository;
     private final PaymentService paymentService;
+    private final CancellationPolicy cancellationPolicy;
     private final CertificationService certificationService;
     private final SessionWaitlistRepository sessionWaitlistRepository;
     private final NotificationService notificationService;
@@ -137,6 +140,18 @@ public class BookingLifecycleService {
      * notifies both parties and (for the admin path) releases escrow.
      */
     private Booking markCompletedAndRelease(Booking booking, CompletionReviewStatus reviewStatus) {
+        // A gateway checkout that was started but never captured leaves no money in
+        // escrow: completing now would pay the mentor from nothing. Block it until
+        // the payment reaches ESCROWED (the join gate blocks the same state).
+        BigDecimal priceAmount = booking.getSession() == null
+                ? null : booking.getSession().getPriceAmount();
+        Payment linkedPayment = booking.getPayment();
+        if (priceAmount != null && priceAmount.compareTo(BigDecimal.ZERO) > 0
+                && linkedPayment != null && linkedPayment.getStatus() == PaymentStatus.INITIATED) {
+            throw new IllegalStateException(
+                    "This booking cannot be completed until the payment has been captured");
+        }
+
         booking.setBookingStatus(BookingStatus.COMPLETED);
         booking.setCompletionReviewStatus(reviewStatus);
         Booking saved = bookingRepository.save(booking);
@@ -188,10 +203,12 @@ public class BookingLifecycleService {
         requireCurrentState(booking, List.of(BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACCEPTED),
                 "Booking can only be cancelled before it is in progress");
 
-        refundEscrowForCancelledBooking(booking);
+        int refundPercent = refundEscrowForCancelledBooking(booking, currentUser);
 
         booking.setBookingStatus(BookingStatus.CANCELLED);
         Booking saved = bookingRepository.save(booking);
+        // Response-only field: tells the client exactly what the policy returned.
+        saved.setCancellationRefundPercent(refundPercent);
         notifyWaitlist(saved);
 
         // Send in-app notification to the affected party
@@ -210,9 +227,49 @@ public class BookingLifecycleService {
                 "Session Cancelled", notifyMessage, saved.getId());
 
         sendEmail(saved, "Booking cancelled",
-                "Your booking for %s has been cancelled. If payment was confirmed, a refund process has been started."
-                        .formatted(title));
+                "Your booking for %s has been cancelled. %s"
+                        .formatted(title, cancellationRefundSentence(refundPercent)));
         return saved;
+    }
+
+    /**
+     * Cancels PENDING bookings whose session has already started.
+     *
+     * <p>Without this a learner's request sits forever on a session nobody can
+     * attend (and createBooking/acceptBooking now refuse it), and an uncaptured
+     * gateway intent would stay open. Any payment still in INITIATED is closed as
+     * FAILED — no money was ever captured.
+     */
+    @Transactional
+    public int cancelStalePendingBookings() {
+        List<Booking> stale = bookingRepository.findByBookingStatusInAndSessionStartTimeLessThanEqual(
+                List.of(BookingStatus.PENDING), OffsetDateTime.now());
+
+        int cancelled = 0;
+        for (Booking booking : stale) {
+            if (booking.getBookingStatus() != BookingStatus.PENDING) {
+                continue;
+            }
+            Payment payment = booking.getPayment();
+            if (payment != null && (payment.getStatus() == PaymentStatus.INITIATED
+                    || payment.getStatus() == PaymentStatus.PENDING)) {
+                payment.setStatus(PaymentStatus.FAILED);
+                paymentRepository.save(payment);
+                mirrorPaymentStatus(booking, payment);
+            }
+            booking.setBookingStatus(BookingStatus.CANCELLED);
+            bookingRepository.save(booking);
+            notificationService.notifyUser(
+                    booking.getLearner().getId(),
+                    "BOOKING_EXPIRED",
+                    "Booking expired",
+                    LedgerText.truncate("Your request for \"" + sessionTitle(booking)
+                            + "\" expired because the session has already started.",
+                            LedgerText.MAX_DESCRIPTION_LENGTH),
+                    booking.getId());
+            cancelled++;
+        }
+        return cancelled;
     }
 
     @Transactional
@@ -262,7 +319,7 @@ public class BookingLifecycleService {
         }
 
         var session = sessionRepository.findByIdWithLock(req.sessionId())
-                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
 
         // Marketplace gate — learners may only book sessions hosted by mentors
         // whose verification is currently APPROVED.
@@ -279,6 +336,12 @@ public class BookingLifecycleService {
         // it can never be booked again (by anyone, ever).
         if (session.getStatus() == SessionStatus.CANCELLED
                 || session.getStatus() == SessionStatus.COMPLETED) {
+            throw new IllegalArgumentException("This session is no longer available.");
+        }
+        // A session that already started (or ended) cannot be booked. Discovery
+        // filters this, but the id can be replayed directly.
+        if (session.getStartTime() != null
+                && !session.getStartTime().isAfter(OffsetDateTime.now())) {
             throw new IllegalArgumentException("This session is no longer available.");
         }
 
@@ -409,7 +472,7 @@ public class BookingLifecycleService {
 
     private Booking loadBookingWithLock(Long bookingId) {
         return bookingRepository.findByIdWithLock(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
     }
 
     private void requireMentor(User currentUser, Booking booking) {
@@ -505,20 +568,10 @@ public class BookingLifecycleService {
                 }
                 yield booking;
             }
-            case CANCELLED -> {
-                // cancelBooking() already issued the refund; do NOT refund again
-                // here (a second wallet credit would be a real double refund).
-                Booking booking = cancelBooking(id, currentUser);
-                Payment payment = booking.getPayment();
-                int refundPercent = payment != null && payment.getStatus() == PaymentStatus.REFUNDED
-                        ? FULL_REFUND_PERCENT
-                        : 0;
-                emailService.sendBookingCancelled(
-                        booking.getLearner(),
-                        booking.getSession(),
-                        refundPercent);
-                yield booking;
-            }
+            // cancelBooking() issues the refund AND sends the single cancellation
+            // email (which states the refund percentage). Sending another one here
+            // mailed every learner and mentor the cancellation twice.
+            case CANCELLED -> cancelBooking(id, currentUser);
             case RESCHEDULE_REQUESTED -> throw new IllegalArgumentException(
                     "Use POST /bookings/{id}/reschedule to request a reschedule");
             default -> throw new IllegalArgumentException(
@@ -526,6 +579,7 @@ public class BookingLifecycleService {
         };
     }
 
+    @Transactional
     public Booking acceptBooking(Long bookingId, User currentUser) {
         Booking booking = loadBookingWithLock(bookingId);
         SkillSession session = booking.getSession();
@@ -543,6 +597,11 @@ public class BookingLifecycleService {
 
         if (booking.getBookingStatus() != BookingStatus.PENDING) {
             throw new IllegalArgumentException("Only pending bookings can be accepted");
+        }
+        // A stale PENDING request must not be accepted after the session started.
+        if (session.getStartTime() != null && !session.getStartTime().isAfter(OffsetDateTime.now())) {
+            throw new IllegalArgumentException(
+                    "This session has already started and can no longer be accepted");
         }
 
         booking.setBookingStatus(BookingStatus.ACCEPTED);
@@ -586,18 +645,37 @@ public class BookingLifecycleService {
         // acceptance for gateway payers whose wallet was never funded, and
         // debiting the wallet while a gateway intent was in flight could
         // double-charge learners who also complete the gateway checkout.
+        // Only money that is actually HELD counts as escrow. Treating any payment
+        // row as "already held" (the old behaviour) let a mentor accept a booking
+        // whose payment was INITIATED/FAILED/REFUNDED and then complete it with no
+        // funds to release.
         Payment existingPayment = booking.getPayment();
         if (existingPayment != null) {
             Payment locked = existingPayment.getId() == null
                     ? existingPayment
                     : paymentRepository.findByIdWithLock(existingPayment.getId()).orElse(existingPayment);
-            // No write here: the payment row is already linked and the booking's
-            // mirrored payment_status was set when that payment was created or
-            // verified (see PaymentService). Releasing the booking lock without a
-            // statement keeps this path a pure read, as it has always been.
-            LOG.info("Payment already exists for booking {}, status={} — skipping wallet escrow",
-                    booking.getId(), locked.getStatus());
-            return;
+            PaymentStatus status = locked.getStatus();
+            if (status == PaymentStatus.ESCROWED || status == PaymentStatus.RELEASED
+                    || status == PaymentStatus.COMPLETED) {
+                LOG.info("Escrow already held for booking {} (payment status={}) — skipping",
+                        booking.getId(), status);
+                return;
+            }
+            if (status == PaymentStatus.INITIATED) {
+                // Checkout started but the money is not captured yet. Acceptance is
+                // allowed; the booking may not start/complete until the payment is
+                // ESCROWED (join/completion guards) and no wallet debit may be taken
+                // on top of an in-flight gateway charge.
+                LOG.info("Booking {} accepted with an INITIATED payment — awaiting capture",
+                        booking.getId());
+                return;
+            }
+            // FAILED / REFUNDED / PENDING: nothing is held. Unlink the dead payment
+            // and fall through to the wallet path so acceptance either holds real
+            // funds or fails loudly.
+            LOG.info("Payment {} for booking {} is {} — falling back to wallet escrow",
+                    locked.getId(), booking.getId(), status);
+            booking.setPayment(null);
         }
 
         // ── Wallet-escrow path (no payment created yet) ──
@@ -899,6 +977,19 @@ public class BookingLifecycleService {
             throw new IllegalArgumentException("New start time must be in the future");
         }
 
+        // The per-session reschedule window is a real rule, not just a display
+        // value: inside it the mentor no longer has time to prepare.
+        Integer rescheduleWindowHours = booking.getSession().getRescheduleWindowHours();
+        if (rescheduleWindowHours != null && booking.getSession().getStartTime() != null) {
+            java.time.OffsetDateTime windowStart = booking.getSession().getStartTime()
+                    .minusHours(rescheduleWindowHours);
+            if (java.time.OffsetDateTime.now().isAfter(windowStart)) {
+                throw new IllegalArgumentException(
+                        "Reschedules must be requested at least " + rescheduleWindowHours
+                                + " hours before the session starts");
+            }
+        }
+
         booking.setBookingStatus(BookingStatus.RESCHEDULE_REQUESTED);
 
         // Transition the session to RESCHEDULED if currently SCHEDULED or LIVE.
@@ -942,14 +1033,29 @@ public class BookingLifecycleService {
      */
     @Transactional
     public void releaseEscrowForCompletedBooking(Booking booking) {
+        BigDecimal priceAmount = booking.getSession() == null
+                ? null : booking.getSession().getPriceAmount();
+        boolean paidSession = priceAmount != null && priceAmount.compareTo(BigDecimal.ZERO) > 0;
+
         Payment existing = booking.getPayment();
         if (existing == null || existing.getId() == null) {
+            if (paidSession) {
+                flagMissingEscrow(booking, null);
+            }
             return;
         }
 
         Payment payment = paymentRepository.findByIdWithLock(existing.getId()).orElse(null);
         if (payment == null || payment.getStatus() != PaymentStatus.ESCROWED) {
-            // Already released (or never escrowed): nothing to pay.
+            // Already released/completed is fine (idempotent retry). Anything else on a
+            // paid session means the mentor is completing without money held — never
+            // pay out silently, flag it for an admin instead.
+            boolean alreadySettled = payment != null
+                    && (payment.getStatus() == PaymentStatus.RELEASED
+                            || payment.getStatus() == PaymentStatus.COMPLETED);
+            if (paidSession && !alreadySettled) {
+                flagMissingEscrow(booking, payment);
+            }
             return;
         }
 
@@ -977,6 +1083,23 @@ public class BookingLifecycleService {
     }
 
     /**
+     * A paid booking reached completion with nothing in escrow. The payout cannot
+     * happen, so surface it instead of returning quietly: log at ERROR, count it,
+     * and put the booking in front of an admin.
+     */
+    private void flagMissingEscrow(Booking booking, Payment payment) {
+        LOG.error("Escrow release skipped for paid booking {}: payment status={} — flagged for admin review",
+                booking.getId(), payment == null ? "none" : payment.getStatus());
+        try {
+            meterRegistry.counter("booking.escrow.release.skipped").increment();
+        } catch (RuntimeException ignored) {
+            // Metrics must never break the completion flow.
+        }
+        booking.setCompletionReviewStatus(CompletionReviewStatus.REVIEW_REQUIRED);
+        bookingRepository.save(booking);
+    }
+
+    /**
      * Issues the cancellation refund for a booking, exactly once.
      *
      * <p>The payment row is re-read with a pessimistic lock and its status is
@@ -989,7 +1112,7 @@ public class BookingLifecycleService {
      *
      * @return the refund percentage applied (0 when there was nothing to refund)
      */
-    public int refundEscrowForCancelledBooking(Booking booking) {
+    public int refundEscrowForCancelledBooking(Booking booking, User actor) {
         Payment payment = booking.getPayment();
         if (payment == null || payment.getId() == null) {
             return 0;
@@ -1005,38 +1128,113 @@ public class BookingLifecycleService {
             LOG.info("booking_refund_already_processed bookingId={} paymentId={}",
                     booking.getId(), locked.getId());
             mirrorPaymentStatus(booking, locked);
-            return FULL_REFUND_PERCENT;
+            return refundPercentOf(locked);
         }
         if (locked.getStatus() != PaymentStatus.ESCROWED
                 && locked.getStatus() != PaymentStatus.INITIATED) {
             return 0;
         }
 
+        // A gateway intent that was never captured has no money to return and no
+        // charge to reverse: close it so it can never be paid later.
+        if (locked.getStatus() == PaymentStatus.INITIATED) {
+            Payment closed = paymentService.closeUncapturedPayment(locked.getId(),
+                    "Booking cancelled before payment");
+            mirrorPaymentStatus(booking, closed);
+            LOG.info("booking_payment_closed_uncaptured bookingId={} paymentId={}",
+                    booking.getId(), locked.getId());
+            return 0;
+        }
+
+        int percent = cancellationPolicy.refundPercent(booking, actor, OffsetDateTime.now());
+        BigDecimal refundAmount = refundPortionOf(locked.getAmount(), percent);
+        BigDecimal keptAmount = locked.getAmount().subtract(refundAmount);
+
         // Gateway-first, idempotent refund — the external gateway is called
         // before the DB status flips; a gateway failure propagates and rolls
-        // back the whole cancellation.
-        Payment refunded = paymentService.refundForCancellation(locked.getId(), locked.getAmount(),
-                "Booking cancelled");
+        // back the whole cancellation. A zero refund still closes the payment.
+        Payment refunded = paymentService.refundForCancellation(locked.getId(), refundAmount,
+                "Booking cancelled (" + percent + "% refund)");
         mirrorPaymentStatus(booking, refunded);
-        LOG.info("booking_refund_requested bookingId={} sessionId={} paymentId={} gateway={}",
-                booking.getId(), booking.getSession().getId(), locked.getId(), locked.getGateway());
+        LOG.info("booking_refund_requested bookingId={} sessionId={} paymentId={} gateway={} "
+                        + "percent={} refundAmount={} keptAmount={}",
+                booking.getId(), booking.getSession().getId(), locked.getId(), locked.getGateway(),
+                percent, refundAmount, keptAmount);
+
+        User learner = booking.getLearner();
+        SkillSession session = booking.getSession();
 
         // Wallet-gateway escrow is internal money — refund it into the learner's
         // wallet (the wallet is the funding source). External-gateway payments
         // were charged at the gateway, so the refund goes back to the payer
         // there; the wallet was never debited, so no wallet credit is issued
         // (prevents a double refund).
-        if ("wallet".equalsIgnoreCase(locked.getGateway())) {
-            User learner = booking.getLearner();
-            SkillSession session = booking.getSession();
+        if (refundAmount.signum() > 0 && "wallet".equalsIgnoreCase(locked.getGateway())) {
             walletService.addEntryForUser(learner.getId(), new WalletService.WalletEntryRequest(
                     WalletTransactionType.REFUND,
-                    locked.getAmount(),
+                    refundAmount,
                     "INR",
-                    "Refund for cancelled session: " + session.getTitle(),
+                    LedgerText.description("Refund (" + percent + "%) for cancelled session: "
+                            + session.getTitle()),
                     "BOOKING",
                     booking.getId()));
         }
-        return FULL_REFUND_PERCENT;
+
+        // A late learner cancellation leaves part of the fee with the mentor. Pay
+        // it as an earning (minus the platform fee), mirroring the completion
+        // payout; the reference type is distinct so it never collides with the
+        // completion payout row for the same booking.
+        if (keptAmount.signum() > 0) {
+            BigDecimal feePercent = platformFeePercent == null
+                    ? PlatformFee.DEFAULT_PERCENT
+                    : platformFeePercent;
+            BigDecimal mentorShare = PlatformFee.net(keptAmount, feePercent);
+            walletService.addEntryForUser(session.getMentor().getId(),
+                    new WalletService.WalletEntryRequest(
+                            WalletTransactionType.EARNING,
+                            mentorShare,
+                            "INR",
+                            LedgerText.description("Late-cancellation share: " + session.getTitle()
+                                    + " (" + (100 - percent) + "% kept, after "
+                                    + feePercent.stripTrailingZeros().toPlainString()
+                                    + "% platform fee)"),
+                            "BOOKING_CANCELLATION",
+                            booking.getId()));
+        }
+        return percent;
+    }
+
+    /** The refundable share of an amount, rounded to paise. */
+    private static BigDecimal refundPortionOf(BigDecimal amount, int percent) {
+        if (amount == null || percent <= 0) {
+            return BigDecimal.ZERO.setScale(2);
+        }
+        return amount.multiply(BigDecimal.valueOf(percent))
+                .divide(BigDecimal.valueOf(100), 2, java.math.RoundingMode.HALF_UP);
+    }
+
+    /** Percentage actually returned by a payment that is already REFUNDED. */
+    private static int refundPercentOf(Payment payment) {
+        if (payment.getAmount() == null || payment.getAmount().signum() == 0
+                || payment.getRefundedAmount() == null) {
+            return 0;
+        }
+        return payment.getRefundedAmount()
+                .multiply(BigDecimal.valueOf(100))
+                .divide(payment.getAmount(), 0, java.math.RoundingMode.HALF_UP)
+                .intValue();
+    }
+
+    /** Plain-language refund sentence for the cancellation email. */
+    private static String cancellationRefundSentence(int percent) {
+        if (percent >= 100) {
+            return "A full refund has been issued to your wallet or original payment method.";
+        }
+        if (percent > 0) {
+            return "A " + percent + "% refund has been issued; the remainder was retained as a "
+                    + "late-cancellation fee because the cancellation was inside the "
+                    + "cancellation window.";
+        }
+        return "No refund is due because the cancellation was made inside the cancellation window.";
     }
 }

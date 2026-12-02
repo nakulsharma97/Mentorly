@@ -33,13 +33,17 @@ public class SessionRequest {
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "learner_id", nullable = false)
     @Fetch(FetchMode.JOIN)
-    @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList"})
+    @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList",
+            "email", "phoneNumber", "walletAddress", "passwordHash", "resetToken",
+            "resetTokenExpiresAt", "verificationDocumentUrl"})
     private User learner;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "mentor_id", nullable = false)
     @Fetch(FetchMode.JOIN)
-    @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList"})
+    @JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "projectsList",
+            "email", "phoneNumber", "walletAddress", "passwordHash", "resetToken",
+            "resetTokenExpiresAt", "verificationDocumentUrl"})
     private User mentor;
 
     @Column(columnDefinition = "TEXT")

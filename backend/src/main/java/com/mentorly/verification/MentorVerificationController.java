@@ -49,9 +49,11 @@ public class MentorVerificationController {
     }
 
     @GetMapping("/my")
-    public ApiResponse<List<MentorVerificationDto>> myRequests(@AuthenticationPrincipal User currentUser) {
+    public ApiResponse<List<MentorVerificationDto>> myRequests(@AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         return new ApiResponse<>("Mentor verification requests fetched",
-                service.myRequests(currentUser));
+                service.myRequests(currentUser, page, size));
     }
 
     /**
@@ -68,9 +70,11 @@ public class MentorVerificationController {
     @GetMapping("/requests")
     public ApiResponse<List<MentorVerificationDto>> moderationQueue(
             @AuthenticationPrincipal User currentUser,
-            @RequestParam(defaultValue = "PENDING") MentorVerificationRequestStatus status) {
+            @RequestParam(defaultValue = "PENDING") MentorVerificationRequestStatus status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         return new ApiResponse<>("Mentor verification moderation queue fetched",
-                service.moderationQueue(currentUser, status));
+                service.moderationQueue(currentUser, status, page, size));
     }
 
     @GetMapping("/requests/{id}")

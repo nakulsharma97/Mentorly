@@ -1,5 +1,6 @@
 package com.mentorly.messaging;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.notification.NotificationService;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
@@ -7,6 +8,8 @@ import com.mentorly.user.UserRole;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,6 +23,11 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MessageRequestService {
 
+    /** Default page size for paged list endpoints. */
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    /** Hard ceiling for a requested page size. */
+    private static final int MAX_PAGE_SIZE = 100;
+
     private static final Logger LOG = LoggerFactory.getLogger(MessageRequestService.class);
 
     private final MessageRequestRepository messageRequestRepository;
@@ -32,7 +40,7 @@ public class MessageRequestService {
     @Transactional
     public MessageRequestView createRequest(User sender, Long receiverId, String firstMessage) {
         User receiver = userRepository.findById(receiverId)
-                .orElseThrow(() -> new IllegalArgumentException("Receiver not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Receiver not found"));
         return createRequest(sender, receiver, firstMessage);
     }
 
@@ -108,9 +116,15 @@ public class MessageRequestService {
 
     @Transactional(readOnly = true)
     public List<MessageRequestView> listPendingRequests(User currentUser) {
+        return listPendingRequests(currentUser, 0, DEFAULT_PAGE_SIZE);
+    }
+
+    /** Paged inbox: pending requests are unbounded over time. */
+    public List<MessageRequestView> listPendingRequests(User currentUser, int page, int size) {
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         List<MessageRequest> requests = messageRequestRepository
                 .findByReceiverIdAndStatusOrderByCreatedAtDesc(currentUser.getId(),
-                        MessageRequestStatus.PENDING);
+                        MessageRequestStatus.PENDING, pageable);
         LOG.info("[Conversation Request] Pending requests fetched for user {}: {}",
                 currentUser.getId(), requests.size());
         return requests.stream().map(MessageRequestView::from).toList();
@@ -119,7 +133,7 @@ public class MessageRequestService {
     @Transactional
     public MessageRequestView acceptRequest(User currentUser, Long requestId) {
         MessageRequest request = messageRequestRepository.findByIdAndReceiverId(requestId, currentUser.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Request not found"));
         if (request.getStatus() != MessageRequestStatus.PENDING) {
             throw new IllegalArgumentException("Request is no longer pending");
         }
@@ -158,7 +172,7 @@ public class MessageRequestService {
     @Transactional
     public MessageRequestView declineRequest(User currentUser, Long requestId) {
         MessageRequest request = messageRequestRepository.findByIdAndReceiverId(requestId, currentUser.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Request not found"));
         if (request.getStatus() != MessageRequestStatus.PENDING) {
             throw new IllegalArgumentException("Request is no longer pending");
         }

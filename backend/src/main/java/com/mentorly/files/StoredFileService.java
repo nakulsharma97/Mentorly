@@ -59,6 +59,9 @@ public class StoredFileService {
     @Value("${app.files.expiration-days:30}")
     private int expirationDays;
 
+    @Value("${app.files.upload-dir:uploads}")
+    private String uploadDir;
+
     /**
      * Registers an uploaded file's metadata. The on-disk UUID filename is kept;
      * only the metadata row is created here.
@@ -201,7 +204,7 @@ public class StoredFileService {
 
     /** Resolves the on-disk path for a stored file (uploads/chat/<uuid>.<ext>). */
     public Path resolvePath(StoredFile file) {
-        return Paths.get("uploads", "chat", file.getStoredName());
+        return Paths.get(uploadDir, "chat", file.getStoredName());
     }
 
     /**

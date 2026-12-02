@@ -1,5 +1,6 @@
 package com.mentorly.verification;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
@@ -37,7 +38,7 @@ public class SkillVerificationController {
             @RequestParam(required = false) Long mentorId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        Pageable pageable = PageRequest.of(page, Math.min(size, 100));
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
         Page<SkillVerificationTask> tasks = mentorId == null
                 ? taskRepository.findByActiveTrue(pageable)
                 : taskRepository.findByMentorId(mentorId, pageable);
@@ -59,10 +60,14 @@ public class SkillVerificationController {
     }
 
     @GetMapping("/submissions")
-    public ApiResponse<List<SkillVerificationSubmission>> listSubmissions(@AuthenticationPrincipal User currentUser) {
+    public ApiResponse<List<SkillVerificationSubmission>> listSubmissions(@AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        // Bounded page: submissions accumulate for the lifetime of the account.
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
         List<SkillVerificationSubmission> submissions = currentUser.getRole().name().equals("MENTOR")
-                ? submissionRepository.findByTaskMentorId(currentUser.getId())
-                : submissionRepository.findByLearnerId(currentUser.getId());
+                ? submissionRepository.findByTaskMentorId(currentUser.getId(), pageable)
+                : submissionRepository.findByLearnerId(currentUser.getId(), pageable);
         return new ApiResponse<>("Verification submissions fetched", submissions);
     }
 
@@ -72,7 +77,7 @@ public class SkillVerificationController {
             @PathVariable Long taskId,
             @RequestBody SubmitTaskRequest req) {
         SkillVerificationTask task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new IllegalArgumentException("Verification task not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Verification task not found"));
 
         SkillVerificationSubmission submission = new SkillVerificationSubmission();
         submission.setTask(task);
@@ -89,7 +94,7 @@ public class SkillVerificationController {
             @PathVariable Long id,
             @RequestBody ReviewSubmissionRequest req) {
         SkillVerificationSubmission submission = submissionRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Submission not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Submission not found"));
 
         if (!submission.getTask().getMentor().getId().equals(mentor.getId())) {
             throw new IllegalArgumentException("Only task mentor can review submission");

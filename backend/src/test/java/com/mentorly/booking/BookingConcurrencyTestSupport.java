@@ -257,6 +257,7 @@ public abstract class BookingConcurrencyTestSupport {
         Long bookingId = pendingBooking(new BigDecimal("100.00"));
         bookingLifecycleService.handleStatusUpdate(bookingId, user(mentor.getId()),
                 BookingStatus.ACCEPTED, emailNotificationService);
+        elapseSession(bookingId);
         bookingLifecycleService.startBooking(bookingId, user(mentor.getId()));
         bookingLifecycleService.initiateCompletionConfirmations();
         return bookingId;
@@ -268,8 +269,10 @@ public abstract class BookingConcurrencyTestSupport {
         session.setTitle("Race Session " + UUID.randomUUID().toString().substring(0, 8));
         session.setDescription("Session description");
         session.setSessionType(SessionType.PUBLIC);
-        session.setStartTime(OffsetDateTime.now().minusHours(2));
-        session.setEndTime(OffsetDateTime.now().minusHours(1));
+        // Future start: accepting an already-started session is now rejected.
+        // Tests that need an elapsed session call elapseSession() after accepting.
+        session.setStartTime(OffsetDateTime.now().plusHours(2));
+        session.setEndTime(OffsetDateTime.now().plusHours(3));
         session.setPriceAmount(price);
         session.setMeetingLink("https://example.com/meeting/" + UUID.randomUUID());
         session.setMaxParticipants(1);
@@ -283,6 +286,15 @@ public abstract class BookingConcurrencyTestSupport {
         Booking saved = bookingRepository.save(booking);
         createdBookingIds.add(saved.getId());
         return saved.getId();
+    }
+
+    /** Moves the booking's session into the past, as the clock would after it ended. */
+    protected void elapseSession(Long bookingId) {
+        Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+        SkillSession session = booking.getSession();
+        session.setStartTime(OffsetDateTime.now().minusHours(2));
+        session.setEndTime(OffsetDateTime.now().minusHours(1));
+        sessionRepository.save(session);
     }
 
     protected List<Throwable> race(Callable<?> first, Callable<?> second) throws Exception {

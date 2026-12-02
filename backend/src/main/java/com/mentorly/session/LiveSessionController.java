@@ -1,5 +1,6 @@
 package com.mentorly.session;
 
+import org.springframework.web.bind.annotation.RequestParam;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.exception.UnauthorizedException;
@@ -10,6 +11,7 @@ import com.mentorly.session.dto.SecureJoinSessionResponse;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRole;
 import lombok.RequiredArgsConstructor;
+import jakarta.validation.Valid;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,7 +38,7 @@ public class LiveSessionController {
     @PostMapping("/admin/live-sessions")
     public ApiResponse<LiveSessionResponse> createLiveSession(
             @AuthenticationPrincipal User currentUser,
-            @RequestBody CreateLiveSessionRequest request) throws MeetingProviderException {
+            @Valid @RequestBody CreateLiveSessionRequest request) throws MeetingProviderException {
 
         if (currentUser == null) {
             throw new UnauthorizedException("Authentication required");
@@ -57,17 +59,19 @@ public class LiveSessionController {
     }
 
     @GetMapping("/admin/live-sessions")
-    public ApiResponse<List<LiveSessionResponse>> listLiveSessions(@AuthenticationPrincipal User currentUser) {
+    public ApiResponse<List<LiveSessionResponse>> listLiveSessions(@AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         if (currentUser == null) {
             throw new UnauthorizedException("Authentication required");
         }
         if (currentUser.getRole() == UserRole.ADMIN) {
             return new ApiResponse<>("Live sessions fetched",
-                    liveSessionService.getUpcomingSessions(currentUser.getId()));
+                    liveSessionService.getUpcomingSessions(currentUser.getId(), page, size));
         }
         if (currentUser.getRole() == UserRole.MENTOR) {
             return new ApiResponse<>("Live sessions fetched",
-                    liveSessionService.getUpcomingSessions(currentUser.getId()));
+                    liveSessionService.getUpcomingSessions(currentUser.getId(), page, size));
         }
         throw new UnauthorizedException("Only mentors and admins can view live sessions");
     }
@@ -81,7 +85,7 @@ public class LiveSessionController {
     public ApiResponse<LiveSessionResponse> updateLiveSession(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long sessionId,
-            @RequestBody CreateLiveSessionRequest request) throws MeetingProviderException {
+            @Valid @RequestBody CreateLiveSessionRequest request) throws MeetingProviderException {
 
         if (currentUser == null) {
             throw new UnauthorizedException("Authentication required");

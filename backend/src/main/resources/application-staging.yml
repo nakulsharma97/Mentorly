@@ -20,6 +20,8 @@ app:
     payment:
       max-per-minute: ${APP_RATE_LIMIT_PAYMENT_PER_MINUTE:25}
   payment:
+    stripe:
+      fail-on-placeholder: ${APP_PAYMENT_STRIPE_FAIL_ON_PLACEHOLDER:true}
     razorpay:
       # Fail startup if placeholder/test Razorpay keys are configured. The test
       # secret is public and lets anyone forge webhook signatures.

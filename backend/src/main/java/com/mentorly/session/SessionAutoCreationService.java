@@ -1,6 +1,7 @@
 package com.mentorly.session;
 
 import com.mentorly.availability.UserAvailabilitySlot;
+import com.mentorly.booking.BookingRepository;
 import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -39,6 +40,73 @@ public class SessionAutoCreationService {
     private static final int WEEKS_AHEAD = 2;
 
     private final SessionRepository sessionRepository;
+    private final BookingRepository bookingRepository;
+
+    /**
+     * Retires the sessions a slot used to publish.
+     *
+     * <p>Editing a slot's window used to leave the sessions generated for the
+     * <em>old</em> window live and bookable, and deleting a slot left all of
+     * them on the marketplace — availability the mentor had withdrawn.
+     *
+     * <p>Only future sessions that nobody has booked are cancelled
+     * ({@code CANCELLED}, never deleted, so foreign keys and history survive).
+     * A booked session is left untouched: silently dropping a paid lesson
+     * because the mentor retimed their availability is worse than showing it.
+     *
+     * @return how many sessions were retired
+     */
+    @Transactional
+    public int cancelSessionsForWindow(User mentor, Integer dayOfWeek, String startTime,
+            String endTime, String timezone) {
+        if (mentor == null || dayOfWeek == null || startTime == null || endTime == null
+                || timezone == null) {
+            return 0;
+        }
+        ZoneId zone;
+        LocalTime startLocal;
+        LocalTime endLocal;
+        try {
+            zone = ZoneId.of(timezone);
+            startLocal = LocalTime.parse(startTime, TIME_FMT);
+            endLocal = LocalTime.parse(endTime, TIME_FMT);
+        } catch (RuntimeException ex) {
+            LOG.warn("Cannot retire sessions for slot window {}-{} {} ({}): {}",
+                    startTime, endTime, timezone, dayOfWeek, ex.getMessage());
+            return 0;
+        }
+
+        int retired = 0;
+        OffsetDateTime now = OffsetDateTime.now();
+        for (SkillSession session : sessionRepository
+                .findByMentorIdAndStartTimeAfterOrderByStartTimeAsc(mentor.getId(), now)) {
+            if (session.getStatus() == SessionStatus.CANCELLED
+                    || session.getStartTime() == null || session.getEndTime() == null) {
+                continue;
+            }
+            ZonedDateTime localStart = session.getStartTime().atZoneSameInstant(zone);
+            ZonedDateTime localEnd = session.getEndTime().atZoneSameInstant(zone);
+            if (localStart.getDayOfWeek().getValue() != dayOfWeek
+                    || !localStart.toLocalTime().equals(startLocal)
+                    || !localEnd.toLocalTime().equals(endLocal)) {
+                continue;
+            }
+            if (!bookingRepository.findBySessionId(session.getId()).isEmpty()) {
+                LOG.info("Keeping booked session id={} at {} after its availability window changed",
+                        session.getId(), session.getStartTime());
+                continue;
+            }
+            session.setStatus(SessionStatus.CANCELLED);
+            session.setUpdatedAt(now);
+            sessionRepository.save(session);
+            retired++;
+        }
+        if (retired > 0) {
+            LOG.info("Retired {} unbooked sessions for mentor={} slot window {}-{} {}",
+                    retired, mentor.getId(), startTime, endTime, timezone);
+        }
+        return retired;
+    }
 
     /**
      * Auto-create sessions from a single availability slot for the upcoming weeks.

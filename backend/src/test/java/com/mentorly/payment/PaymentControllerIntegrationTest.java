@@ -35,6 +35,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -251,6 +252,36 @@ class PaymentControllerIntegrationTest {
     }
 
     @Test
+    void refundEndpointRejectsLearnerWith403() throws Exception {
+        User learner = new User();
+        learner.setId(11L);
+        learner.setRole(UserRole.LEARNER);
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new UsernamePasswordAuthenticationToken(learner, null,
+                learner.getAuthorities()));
+        SecurityContextHolder.setContext(context);
+
+        when(paymentService.refundPayment(anyLong(), any(), any(), any(User.class)))
+                .thenThrow(new com.mentorly.common.exception.UnauthorizedException(
+                        "Only admins can refund payments"));
+
+        try {
+            mockMvc.perform(post("/api/v1/payments/701/refund")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "amount": 10.00,
+                                      "reason": "I want my money back"
+                                    }
+                                    """))
+                    .andExpect(status().isForbidden());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
     void stripeWebhookWithValidSignatureProcessesEvent() throws Exception {
         PaymentGateway gateway = mock(PaymentGateway.class);
         when(gateway.verifyWebhookSignature(anyString(), anyString())).thenReturn(true);
@@ -327,6 +358,54 @@ class PaymentControllerIntegrationTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.message").value("Payment fetched"))
                     .andExpect(jsonPath("$.data.id").value(801));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void paymentStatusOfAnotherLearnersPaymentIsForbidden() throws Exception {
+        User learner = new User();
+        learner.setId(11L);
+        learner.setRole(UserRole.LEARNER);
+
+        Payment payment = new Payment();
+        payment.setId(810L);
+        payment.setLearnerId(12L);
+        payment.setStatus(PaymentStatus.ESCROWED);
+        when(paymentRepository.findById(810L)).thenReturn(Optional.of(payment));
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new UsernamePasswordAuthenticationToken(learner, null,
+                learner.getAuthorities()));
+        SecurityContextHolder.setContext(context);
+
+        try {
+            // A foreign payment is an authorization failure, not a bad request:
+            // the client must be able to tell 403 from 400.
+            mockMvc.perform(get("/api/v1/payments/810/status"))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.data.code").value("FORBIDDEN"));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void paymentStatusOfMissingPaymentIsNotFound() throws Exception {
+        User learner = new User();
+        learner.setId(11L);
+        learner.setRole(UserRole.LEARNER);
+        when(paymentRepository.findById(999L)).thenReturn(Optional.empty());
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new UsernamePasswordAuthenticationToken(learner, null,
+                learner.getAuthorities()));
+        SecurityContextHolder.setContext(context);
+
+        try {
+            mockMvc.perform(get("/api/v1/payments/999/status"))
+                    .andExpect(status().isNotFound());
         } finally {
             SecurityContextHolder.clearContext();
         }

@@ -1,5 +1,6 @@
 package com.mentorly.wallet;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.payout.RazorpayLinkedAccountRepository;
 import com.mentorly.payout.RazorpayRouteService;
 import com.mentorly.payout.StripeConnectService;
@@ -66,6 +67,8 @@ class WalletServiceTest {
     void setUp() {
         user = new User();
         user.setId(userId);
+        // Withdrawals are mentor-only; a null role would be rejected as non-mentor.
+        user.setRole(com.mentorly.user.UserRole.MENTOR);
         lenient().when(userRepository.findByIdWithLock(userId)).thenReturn(Optional.of(user));
         realWithdrawalTransactionService = new WalletWithdrawalTransactionService(
                 ledgerRepository, userRepository, idempotencyKeyRepository);
@@ -82,6 +85,35 @@ class WalletServiceTest {
         }).when(payoutReversalService).reverseFailedPayout(any(), any());
         // Default: no Razorpay linked account — tests fall through to Stripe Connect
         lenient().when(razorpayLinkedAccountRepository.findByMentorId(userId)).thenReturn(Optional.empty());
+        // Default: everything in the wallet was earned, so the withdrawable cap
+        // never masks the balance rule these tests exercise.
+        lenient().when(ledgerRepository.sumAmountByUserIdAndTypeIn(eq(userId), any()))
+                .thenReturn(new BigDecimal("10000.00"));
+    }
+
+    @Test
+    void withdrawIsLimitedToEarnedBalanceNotTopUps() {
+        seedBalance(new BigDecimal("150.00"));
+        setupUserFound();
+        // Only 50 of the 150 balance was earned; the rest is card top-up credit.
+        when(ledgerRepository.sumAmountByUserIdAndTypeIn(eq(userId), any()))
+                .thenReturn(new BigDecimal("50.00"));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> walletService.withdraw(user, new WalletService.WithdrawRequest(
+                        new BigDecimal("100.00"), "Cash out", "razorpay"), "idem-earned-only-1"));
+
+        assertTrue(ex.getMessage().contains("earned balance"));
+    }
+
+    @Test
+    void withdrawRejectsLearners() {
+        user.setRole(com.mentorly.user.UserRole.LEARNER);
+
+        assertThrows(com.mentorly.common.exception.UnauthorizedException.class,
+                () -> walletService.withdraw(user,
+                        new WalletService.WithdrawRequest(new BigDecimal("10.00"), "Withdraw", "razorpay"),
+                        "learner-withdraw-key-01"));
     }
 
     // ── balance() ────────────────────────────────────────
@@ -317,7 +349,7 @@ class WalletServiceTest {
     void addEntryRejectsNonExistentUser() {
         when(userRepository.findByIdWithLock(999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
                 () -> walletService.addEntryForUser(999L,
                         new WalletService.WalletEntryRequest(WalletTransactionType.CREDIT, new BigDecimal("50.00"),
                                 "INR", "Test credit", null, null)));
@@ -572,8 +604,6 @@ class WalletServiceTest {
     void withdrawFailedPayoutStatusPersistsAfterRollback() {
         seedBalance(initialBalance);
         setupUserFound();
-        when(ledgerRepository.findByUserIdOrderByCreatedAtDescIdDesc(userId)).thenReturn(List.of());
-
         WalletLedgerEntry savedEntry = new WalletLedgerEntry();
         savedEntry.setId(400L);
         savedEntry.setUser(user);

@@ -5,6 +5,7 @@ import com.mentorly.common.ProfileCompletionGuard;
 import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
@@ -33,8 +35,18 @@ public class ChatController {
     public ApiResponse<List<ChatService.ConversationDto>> listConversations(
             @AuthenticationPrincipal User user,
             @RequestParam(required = false) String query,
-            @RequestParam(required = false) String filter) {
-        return new ApiResponse<>("Conversations fetched", chatService.listConversations(user, query, filter));
+            @RequestParam(required = false) String filter,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        // Sliced page of the merged, filtered conversation list — the response
+        // never carries every conversation the user has ever had.
+        List<ChatService.ConversationDto> all = chatService.listConversations(user, query, filter);
+        int pageSize = Math.min(Math.max(size, 1), 100);
+        // Computed in long: page * pageSize overflows int for a large page and
+        // the negative result would make subList throw.
+        int fromIndex = (int) Math.min((long) Math.max(page, 0) * pageSize, all.size());
+        int toIndex = Math.min(fromIndex + pageSize, all.size());
+        return new ApiResponse<>("Conversations fetched", all.subList(fromIndex, toIndex));
     }
 
     /**
@@ -62,8 +74,14 @@ public class ChatController {
     @GetMapping("/booking/{bookingId}")
     public ApiResponse<List<ChatService.ChatMessageView>> listMessages(
             @AuthenticationPrincipal User user,
-            @PathVariable Long bookingId) {
-        return new ApiResponse<>("Chat history fetched", chatService.listMessages(user, bookingId, null, 50));
+            @PathVariable Long bookingId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime before,
+            @RequestParam(defaultValue = "50") int size) {
+        // `before` is the cursor: pass the oldest timestamp already loaded to page
+        // backwards. `size` is clamped in the service (max 100), so a request can
+        // never pull a whole conversation.
+        return new ApiResponse<>("Chat history fetched",
+                chatService.listMessages(user, bookingId, before, size));
     }
 
     @PostMapping("/booking/{bookingId}")
@@ -98,9 +116,16 @@ public class ChatController {
 
     @GetMapping("/direct/conversations")
     public ApiResponse<List<ChatService.DirectConversationResponse>> listDirectConversations(
-            @AuthenticationPrincipal User user) {
-        return new ApiResponse<>("Direct conversations fetched",
-                chatService.listDirectConversations(user));
+            @AuthenticationPrincipal User user,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        List<ChatService.DirectConversationResponse> all = chatService.listDirectConversations(user);
+        int pageSize = Math.min(Math.max(size, 1), 100);
+        // Computed in long: page * pageSize overflows int for a large page and
+        // the negative result would make subList throw.
+        int fromIndex = (int) Math.min((long) Math.max(page, 0) * pageSize, all.size());
+        int toIndex = Math.min(fromIndex + pageSize, all.size());
+        return new ApiResponse<>("Direct conversations fetched", all.subList(fromIndex, toIndex));
     }
 
     @GetMapping("/direct/{conversationId}")
@@ -114,9 +139,11 @@ public class ChatController {
     @GetMapping("/direct/{conversationId}/messages")
     public ApiResponse<List<ChatService.DirectMessageView>> listDirectMessages(
             @AuthenticationPrincipal User user,
-            @PathVariable Long conversationId) {
+            @PathVariable Long conversationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime before,
+            @RequestParam(defaultValue = "50") int size) {
         return new ApiResponse<>("Messages fetched",
-                chatService.listDirectMessages(user, conversationId));
+                chatService.listDirectMessages(user, conversationId, before, size));
     }
 
     /**

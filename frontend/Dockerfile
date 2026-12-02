@@ -13,11 +13,26 @@ RUN npm ci --no-audit --no-fund
 
 COPY . .
 
+# Build-time configuration. Vite inlines import.meta.env.VITE_* at build time,
+# so every value the SPA reads must be declared here or the bundle silently
+# ships with an empty string (the docker-compose build previously passed
+# VITE_RAZORPAY_KEY_ID / VITE_STRIPE_PUBLISHABLE_KEY as unused build args, so
+# checkout and Sentry were dead in that deployment).
 ARG VITE_API_BASE_URL=
 ARG VITE_APP_ENV=production
+ARG VITE_RAZORPAY_KEY_ID=
+ARG VITE_STRIPE_PUBLISHABLE_KEY=
+ARG VITE_SENTRY_DSN=
+ARG VITE_ENABLE_MONITORING=
+ARG VITE_MONITORING_ENDPOINT=
 
-ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
-ENV VITE_APP_ENV=${VITE_APP_ENV}
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
+    VITE_APP_ENV=${VITE_APP_ENV} \
+    VITE_RAZORPAY_KEY_ID=${VITE_RAZORPAY_KEY_ID} \
+    VITE_STRIPE_PUBLISHABLE_KEY=${VITE_STRIPE_PUBLISHABLE_KEY} \
+    VITE_SENTRY_DSN=${VITE_SENTRY_DSN} \
+    VITE_ENABLE_MONITORING=${VITE_ENABLE_MONITORING} \
+    VITE_MONITORING_ENDPOINT=${VITE_MONITORING_ENDPOINT}
 
 RUN npm run build
 

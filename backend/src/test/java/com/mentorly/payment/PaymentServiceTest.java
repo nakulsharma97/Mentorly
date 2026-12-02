@@ -1,5 +1,6 @@
 package com.mentorly.payment;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.common.exception.UnauthorizedException;
@@ -17,6 +18,7 @@ import org.mockito.Captor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -45,6 +47,9 @@ class PaymentServiceTest {
 
     @Mock
     private MeterRegistry meterRegistry;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     @Mock
     private PaymentGateway stripeGateway;
@@ -173,7 +178,7 @@ class PaymentServiceTest {
     void createPaymentOrderRejectsBookingNotFound() {
         when(bookingRepository.findByIdWithLock(999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
                 () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 999L,
                         new BigDecimal("100.00"), "stripe"));
         assertEquals("Booking not found", ex.getMessage());
@@ -260,6 +265,31 @@ class PaymentServiceTest {
                         new BigDecimal("100.00"), "stripe"));
 
         assertEquals("This session has no price to pay for", ex.getMessage());
+    }
+
+    @Test
+    void createPaymentOrderRejectsACancelledBooking() {
+        booking.setBookingStatus(com.mentorly.booking.BookingStatus.CANCELLED);
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                        new BigDecimal("100.00"), "stripe"));
+
+        assertTrue(ex.getMessage().contains("CANCELLED"));
+        verify(stripeGateway, never()).createOrder(anyString(), any(), anyString());
+    }
+
+    @Test
+    void createPaymentOrderAllowsAnAcceptedBooking() {
+        booking.setBookingStatus(com.mentorly.booking.BookingStatus.ACCEPTED);
+        when(bookingRepository.findByIdWithLock(100L)).thenReturn(Optional.of(booking));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Payment created = paymentService.createPaymentOrder(learner, IDEM_KEY, 100L,
+                new BigDecimal("100.00"), "stripe");
+
+        assertEquals(PaymentStatus.INITIATED, created.getStatus());
     }
 
     @Test
@@ -443,13 +473,39 @@ class PaymentServiceTest {
         Payment result = paymentService.verifyAndCompletePayment(1000L, "pi_bad", "sig_bad", Map.of());
 
         assertEquals(PaymentStatus.FAILED, result.getStatus());
+        assertNull(result.getPaymentId());
+        assertNull(result.getSignature());
+    }
+
+    @Test
+    void verifyAndCompletePaymentDoesNotChangeRefundedPayment() {
+        payment.setStatus(PaymentStatus.REFUNDED);
+        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
+
+        Payment result = paymentService.verifyAndCompletePayment(1000L, "pi_test_123", "sig_123", Map.of());
+
+        assertEquals(PaymentStatus.REFUNDED, result.getStatus());
+        verify(stripeGateway, never()).verifyPayment(anyString(), anyString(), anyString(), any());
+        verify(paymentRepository, never()).save(any());
+    }
+
+    @Test
+    void verifyAndCompletePaymentDoesNotChangeReleasedPayment() {
+        payment.setStatus(PaymentStatus.RELEASED);
+        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
+
+        Payment result = paymentService.verifyAndCompletePayment(1000L, "pay_123", "sig", Map.of());
+
+        assertEquals(PaymentStatus.RELEASED, result.getStatus());
+        verify(stripeGateway, never()).verifyPayment(anyString(), anyString(), anyString(), any());
+        verify(paymentRepository, never()).save(any());
     }
 
     @Test
     void verifyAndCompletePaymentPaymentNotFound() {
         when(paymentRepository.findByIdWithLock(9999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
                 () -> paymentService.verifyAndCompletePayment(9999L, "pi_test", "sig", Map.of()));
         assertTrue(ex.getMessage().contains("Payment not found"));
     }
@@ -501,12 +557,12 @@ class PaymentServiceTest {
     void getPaymentRejectsPaymentNotFound() {
         when(paymentRepository.findById(9999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
                 () -> paymentService.getPayment(9999L, learner));
         assertTrue(ex.getMessage().contains("Payment not found"));
     }
 
-    // ── refundPayment (learner/admin endpoint) ───────────
+    // ── refundPayment (admin-only, full refund endpoint) ───────────
 
     @Test
     void refundPaymentSuccess() {
@@ -515,7 +571,7 @@ class PaymentServiceTest {
         when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        Payment result = paymentService.refundPayment(1000L, new BigDecimal("100.00"), "Customer request", learner);
+        Payment result = paymentService.refundPayment(1000L, new BigDecimal("100.00"), "Customer request", admin);
 
         assertEquals(PaymentStatus.REFUNDED, result.getStatus());
         verify(stripeGateway).processRefund(eq("pi_test_123"), eq(new BigDecimal("100.00")), eq("Customer request"));
@@ -527,7 +583,7 @@ class PaymentServiceTest {
         when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> paymentService.refundPayment(1000L, new BigDecimal("50.00"), "Test", learner));
+                () -> paymentService.refundPayment(1000L, new BigDecimal("50.00"), "Test", admin));
         assertTrue(ex.getMessage().contains("Only escrowed payments can be refunded"));
     }
 
@@ -540,7 +596,7 @@ class PaymentServiceTest {
         when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> paymentService.refundPayment(1000L, new BigDecimal("50.00"), "Test", learner));
+                () -> paymentService.refundPayment(1000L, new BigDecimal("50.00"), "Test", admin));
         assertTrue(ex.getMessage().contains("Wallet escrow refunds are processed through the booking"));
         verify(paymentRepository, never()).save(any());
     }
@@ -549,34 +605,27 @@ class PaymentServiceTest {
     void refundPaymentPaymentNotFound() {
         when(paymentRepository.findByIdWithLock(9999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> paymentService.refundPayment(9999L, new BigDecimal("50.00"), "Test", learner));
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
+                () -> paymentService.refundPayment(9999L, new BigDecimal("50.00"), "Test", admin));
         assertTrue(ex.getMessage().contains("Payment not found"));
     }
 
     @Test
-    void refundPaymentRejectsOtherLearner() {
+    void refundPaymentRejectsLearner() {
         payment.setStatus(PaymentStatus.ESCROWED);
-        User otherLearner = new User();
-        otherLearner.setId(99L);
-        otherLearner.setRole(UserRole.LEARNER);
-        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
-
         UnauthorizedException ex = assertThrows(UnauthorizedException.class,
-                () -> paymentService.refundPayment(1000L, new BigDecimal("50.00"), "Test", otherLearner));
-        assertEquals("You do not have access to this payment", ex.getMessage());
+                () -> paymentService.refundPayment(1000L, new BigDecimal("100.00"), "Test", learner));
+        assertEquals("Only admins can refund payments", ex.getMessage());
         verify(paymentRepository, never()).save(any());
     }
 
     @Test
     void refundPaymentRejectsMentor() {
-        // Refunding is a payer/admin decision — the recipient mentor may not
-        // reverse the learner's payment.
         payment.setStatus(PaymentStatus.ESCROWED);
-        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
 
-        assertThrows(UnauthorizedException.class,
-                () -> paymentService.refundPayment(1000L, new BigDecimal("50.00"), "Test", mentor));
+        UnauthorizedException ex = assertThrows(UnauthorizedException.class,
+                () -> paymentService.refundPayment(1000L, new BigDecimal("100.00"), "Test", mentor));
+        assertEquals("Only admins can refund payments", ex.getMessage());
         verify(paymentRepository, never()).save(any());
     }
 
@@ -601,24 +650,22 @@ class PaymentServiceTest {
         when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        Payment result = paymentService.refundPayment(1000L, new BigDecimal("250.00"), "Full refund", learner);
+        Payment result = paymentService.refundPayment(1000L, new BigDecimal("250.00"), "Full refund", admin);
 
         assertEquals(PaymentStatus.REFUNDED, result.getStatus());
         verify(stripeGateway).processRefund(eq("pi_test_123"), eq(new BigDecimal("250.00")), eq("Full refund"));
     }
 
     @Test
-    void refundPaymentAllowsPartialRefundLessThanOriginalAmount() {
+    void refundPaymentRejectsPartialRefund() {
         payment.setStatus(PaymentStatus.ESCROWED);
         payment.setPaymentId("pi_test_123");
         payment.setAmount(new BigDecimal("500.00"));
         when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
-        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-
-        Payment result = paymentService.refundPayment(1000L, new BigDecimal("300.00"), "Partial refund", learner);
-
-        assertEquals(PaymentStatus.REFUNDED, result.getStatus());
-        verify(stripeGateway).processRefund(eq("pi_test_123"), eq(new BigDecimal("300.00")), eq("Partial refund"));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> paymentService.refundPayment(1000L, new BigDecimal("300.00"), "Partial refund", admin));
+        assertTrue(ex.getMessage().contains("Only a full refund"));
+        verify(stripeGateway, never()).processRefund(any(), any(), any());
     }
 
     @Test
@@ -629,8 +676,8 @@ class PaymentServiceTest {
         when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> paymentService.refundPayment(1000L, new BigDecimal("150.00"), "Too much", learner));
-        assertEquals("Refund amount cannot exceed original payment amount: 100.00", ex.getMessage());
+                () -> paymentService.refundPayment(1000L, new BigDecimal("150.00"), "Too much", admin));
+        assertTrue(ex.getMessage().contains("Only a full refund"));
         verify(stripeGateway, never()).processRefund(any(), any(), any());
         verify(paymentRepository, never()).save(any());
     }
@@ -650,6 +697,39 @@ class PaymentServiceTest {
         // Gateway must be called before the DB status is flipped.
         verify(stripeGateway).processRefund(eq("pi_test_123"), eq(new BigDecimal("100.00")), eq("Booking cancelled"));
         verify(paymentRepository).save(argThat(p -> p.getStatus() == PaymentStatus.REFUNDED));
+    }
+
+    @Test
+    void refundForCancellationRecordsThePartialAmount() {
+        payment.setAmount(new BigDecimal("100.00"));
+        payment.setStatus(PaymentStatus.ESCROWED);
+        payment.setPaymentId("pi_test_123");
+        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Payment result = paymentService.refundForCancellation(1000L, new BigDecimal("40.00"),
+                "Late cancellation");
+
+        assertEquals(PaymentStatus.REFUNDED, result.getStatus());
+        assertEquals(0, result.getRefundedAmount().compareTo(new BigDecimal("40.00")));
+        // The gateway receives the partial amount, not the full charge.
+        verify(stripeGateway).processRefund(eq("pi_test_123"), eq(new BigDecimal("40.00")),
+                eq("Late cancellation"));
+    }
+
+    @Test
+    void aZeroRefundClosesThePaymentWithoutCallingTheGateway() {
+        payment.setAmount(new BigDecimal("100.00"));
+        payment.setStatus(PaymentStatus.ESCROWED);
+        payment.setPaymentId("pi_test_123");
+        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Payment result = paymentService.refundForCancellation(1000L, BigDecimal.ZERO, "No refund due");
+
+        assertEquals(PaymentStatus.REFUNDED, result.getStatus());
+        assertEquals(0, result.getRefundedAmount().signum());
+        verify(stripeGateway, never()).processRefund(any(), any(), any());
     }
 
     @Test
@@ -693,7 +773,7 @@ class PaymentServiceTest {
     void refundForCancellationPaymentNotFound() {
         when(paymentRepository.findByIdWithLock(9999L)).thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> paymentService.refundForCancellation(9999L, new BigDecimal("100.00"), "Booking cancelled"));
     }
 

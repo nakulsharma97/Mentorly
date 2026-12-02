@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -45,12 +46,17 @@ public class AdminResetController {
      */
     @PostMapping
     public ApiResponse<Map<String, Object>> resetAllData(
-            @AuthenticationPrincipal User currentUser) {
+            @AuthenticationPrincipal User currentUser,
+            @RequestBody(required = false) ResetConfirmation confirmation) {
         AdminUtils.ensureAdmin(currentUser);
+        if (confirmation == null || !"RESET".equals(confirmation.confirm())) {
+            throw new IllegalArgumentException("Confirmation required: send {\"confirm\":\"RESET\"}");
+        }
+        adminResetService.validateResetEnvironment();
 
         LOG.warn("Admin {} ({}) initiated a full database reset!", currentUser.getEmail(), currentUser.getId());
 
-        AdminResetService.CleanupResult result = adminResetService.resetAllData();
+        AdminResetService.CleanupResult result = adminResetService.resetAllData(currentUser.getId());
 
         saveAuditLog(currentUser, "RESET_ALL_DATA", result);
 
@@ -62,6 +68,9 @@ public class AdminResetController {
                         "tablesCleared", result.tablesCleared(),
                         "uploadedFilesRemoved", result.uploadedFilesRemoved(),
                         "summary", result.summary()));
+    }
+
+    public record ResetConfirmation(String confirm) {
     }
 
     private void saveAuditLog(User admin, String action, AdminResetService.CleanupResult result) {

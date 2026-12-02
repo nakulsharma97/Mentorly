@@ -1,5 +1,6 @@
 package com.mentorly.verification;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.AdminUtils;
 import com.mentorly.common.AuditLogService;
 import com.mentorly.verification.MentorVerificationDtos.SubmitMentorVerificationRequest;
@@ -18,6 +19,8 @@ import com.mentorly.common.HttpUrls;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +49,11 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class MentorVerificationService {
+
+    /** Default page size for paged list endpoints. */
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    /** Hard ceiling for a requested page size. */
+    private static final int MAX_PAGE_SIZE = 100;
 
     private static final Logger log = LoggerFactory.getLogger(MentorVerificationService.class);
 
@@ -249,7 +257,13 @@ public class MentorVerificationService {
     }
 
     public List<MentorVerificationDto> myRequests(User user) {
-        return requestRepository.findByMentorIdOrderByCreatedAtDesc(user.getId())
+        return myRequests(user, 0, DEFAULT_PAGE_SIZE);
+    }
+
+    /** Paged personal history: a mentor can submit many times over the years. */
+    public List<MentorVerificationDto> myRequests(User user, int page, int size) {
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
+        return requestRepository.findByMentorIdOrderByCreatedAtDesc(user.getId(), pageable)
                 .stream()
                 .map(request -> MentorVerificationDto.from(request, certificationsFor(request.getMentor()),
                         projectsFor(request.getMentor())))
@@ -259,8 +273,15 @@ public class MentorVerificationService {
     /* ── Admin-facing ──────────────────────────────────────────── */
 
     public List<MentorVerificationDto> moderationQueue(User currentUser, MentorVerificationRequestStatus status) {
+        return moderationQueue(currentUser, status, 0, DEFAULT_PAGE_SIZE);
+    }
+
+    /** Paged moderation queue — the pending queue is unbounded by nature. */
+    public List<MentorVerificationDto> moderationQueue(User currentUser, MentorVerificationRequestStatus status,
+            int page, int size) {
         AdminUtils.ensureAdmin(currentUser);
-        List<MentorVerificationRequest> queue = requestRepository.findByStatusOrderByCreatedAtAsc(status);
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
+        List<MentorVerificationRequest> queue = requestRepository.findByStatusOrderByCreatedAtAsc(status, pageable);
         log.info("[Verification] Admin Verification API Called adminId={} status={} pendingCount={}",
                 currentUser.getId(), status.name(), queue.size());
         return queue.stream()
@@ -494,7 +515,7 @@ public class MentorVerificationService {
 
     private MentorVerificationRequest findRequest(Long id) {
         return requestRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Verification request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Verification request not found"));
     }
 
     private List<MentorCertificationDto> certificationsFor(User mentor) {

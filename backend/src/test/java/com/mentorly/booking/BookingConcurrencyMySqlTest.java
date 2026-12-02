@@ -1,12 +1,12 @@
 package com.mentorly.booking;
 
-import com.mentorly.support.MySqlTestSupport;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.TestPropertySource;
+import com.mentorly.support.MySqlTestSupport;
 
 /**
  * The same races as {@link BookingConcurrencyTest}, executed against real MySQL.

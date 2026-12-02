@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 
 /**
  * Service that resets the application to a fresh state by deleting all
@@ -19,6 +21,18 @@ import java.nio.file.Paths;
  */
 @Service
 public class AdminResetService {
+
+    @Value("${app.files.upload-dir:uploads}")
+    private String uploadDir;
+
+    @Value("${app.admin.allow-reset:false}")
+    private boolean allowReset;
+
+    private final Environment environment;
+
+    public AdminResetService(Environment environment) {
+        this.environment = environment;
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(AdminResetService.class);
 
@@ -96,6 +110,23 @@ public class AdminResetService {
 
             // Step 22: App notifications (FK to users)
             "app_notifications",
+            "account_login_attempts",
+            "email_verifications",
+            "flagged_content_events",
+            "flagged_content",
+            "google_calendar_tokens",
+            "learner_tasks",
+            "learner_todos",
+            "mentor_connect_accounts",
+            "notification_broadcasts",
+            "razorpay_linked_accounts",
+            "session_notes",
+            "site_reviews",
+            "skill_requests",
+            "stored_files",
+            "wallet_top_ups",
+            "wallet_withdrawal_idempotency_keys",
+            "webhook_events",
 
             // Step 23: User projects (FK to users)
             "user_projects",
@@ -118,7 +149,7 @@ public class AdminResetService {
             // Step 29: Audit logs (FK to users)
             "audit_logs",
 
-            // Step 30: Users (parent table - delete everything)
+            // Step 30: Preserve the calling admin; other users are reset.
             "users",
 
             // NOTE: The following tables are PRESERVED (system data):
@@ -132,6 +163,19 @@ public class AdminResetService {
     @PersistenceContext
     private EntityManager entityManager;
 
+    public void validateResetEnvironment() {
+        boolean production = java.util.Arrays.stream(environment.getActiveProfiles())
+                .anyMatch(profile -> "prod".equalsIgnoreCase(profile)
+                        || "production".equalsIgnoreCase(profile));
+        if (production && !allowReset) {
+            throw new IllegalStateException(
+                    "Full reset is disabled in the prod profile. Set app.admin.allow-reset=true to enable it.");
+        }
+        // Fail before anything is deleted: a database without a way to suspend
+        // foreign-key enforcement would abort the reset halfway through.
+        foreignKeyToggle();
+    }
+
     /**
      * Deletes all user-generated data from the database and clears uploaded files.
      * This operation is irreversible.
@@ -139,29 +183,35 @@ public class AdminResetService {
      * @return a summary of the cleanup operation
      */
     @Transactional
-    public CleanupResult resetAllData() {
+    public CleanupResult resetAllData(Long callingAdminId) {
         int totalDeleted = 0;
 
-        // Disable foreign key checks to allow TRUNCATE in any order
-        entityManager.createNativeQuery("SET FOREIGN_KEY_CHECKS = 0").executeUpdate();
+        // The deletion list has reference cycles (users <-> bookings/work),
+        // so constraints must be suspended for the duration. The statement is
+        // vendor-specific — MySQL's SET FOREIGN_KEY_CHECKS is a syntax error on
+        // H2, and H2's SET REFERENTIAL_INTEGRITY means nothing to MySQL.
+        String[] toggle = foreignKeyToggle();
+        entityManager.createNativeQuery(toggle[0]).executeUpdate();
 
         try {
             for (String table : ALL_TABLES_IN_DELETION_ORDER) {
-                int deleted = entityManager
-                        .createNativeQuery("DELETE FROM " + table)
-                        .executeUpdate();
+                int deleted;
+                if ("users".equals(table)) {
+                    deleted = entityManager.createNativeQuery(
+                                    "DELETE FROM users WHERE id <> :adminId")
+                            .setParameter("adminId", callingAdminId)
+                            .executeUpdate();
+                } else {
+                    deleted = entityManager.createNativeQuery("DELETE FROM " + table)
+                            .executeUpdate();
+                }
                 totalDeleted += deleted;
-
-                // Reset auto-increment
-                entityManager
-                        .createNativeQuery("ALTER TABLE " + table + " AUTO_INCREMENT = 1")
-                        .executeUpdate();
 
                 LOG.info("Cleared table {} ({} rows deleted)", table, deleted);
             }
         } finally {
             // Re-enable foreign key checks
-            entityManager.createNativeQuery("SET FOREIGN_KEY_CHECKS = 1").executeUpdate();
+            entityManager.createNativeQuery(toggle[1]).executeUpdate();
         }
 
         int cleanedFiles = clearUploadedFiles();
@@ -173,12 +223,43 @@ public class AdminResetService {
     }
 
     /**
+     * Vendor-specific "suspend/resume foreign-key enforcement" statements.
+     *
+     * <p>Returns {@code [disable, enable]}. Throws when the database has no such
+     * switch, so a reset can never start on a database where it would abort
+     * halfway with a constraint violation.
+     */
+    private String[] foreignKeyToggle() {
+        String product = databaseProduct();
+        if (product.contains("mysql") || product.contains("mariadb")) {
+            return new String[] { "SET FOREIGN_KEY_CHECKS = 0", "SET FOREIGN_KEY_CHECKS = 1" };
+        }
+        if (product.startsWith("h2")) {
+            return new String[] { "SET REFERENTIAL_INTEGRITY FALSE", "SET REFERENTIAL_INTEGRITY TRUE" };
+        }
+        throw new IllegalStateException(
+                "Full reset cannot suspend foreign-key checks on " + product
+                        + "; it is supported on MySQL/MariaDB and H2 only.");
+    }
+
+    /** Lower-cased JDBC product name, e.g. {@code mysql}, {@code mariadb}, {@code h2}. */
+    private String databaseProduct() {
+        try {
+            String product = entityManager.unwrap(java.sql.Connection.class)
+                    .getMetaData().getDatabaseProductName();
+            return product == null ? "" : product.toLowerCase(java.util.Locale.ROOT);
+        } catch (java.sql.SQLException | RuntimeException ex) {
+            throw new IllegalStateException("Could not determine the database product: " + ex.getMessage(), ex);
+        }
+    }
+
+    /**
      * Deletes all uploaded files from the uploads directory.
      */
     private int clearUploadedFiles() {
         int cleaned = 0;
         for (String subdir : UPLOAD_SUBDIRS) {
-            Path dir = Paths.get("uploads", subdir);
+            Path dir = Paths.get(uploadDir, subdir);
             if (Files.isDirectory(dir)) {
                 try (var files = Files.list(dir)) {
                     for (Path file : files.toList()) {

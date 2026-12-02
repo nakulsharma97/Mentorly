@@ -1,5 +1,6 @@
 package com.mentorly.notification;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
@@ -52,7 +53,7 @@ public class NotificationService {
             Long broadcastId, String priority, String actionUrl, String actionButtonText,
             java.time.OffsetDateTime expiresAt) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         AppNotification notification = new AppNotification();
         notification.setUser(user);

@@ -63,8 +63,11 @@ export default function LearnerSessionRequestsPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await client.get("/api/v1/session-requests");
-      setRequests(res?.data?.data || []);
+      const res = await client.get("/api/v1/session-requests", {
+        params: { size: 100 },
+      });
+      const payload = res?.data?.data;
+      setRequests(Array.isArray(payload) ? payload : payload?.content || []);
     } catch (err) {
       setError(err?.response?.data?.message || "Could not load your requests.");
     } finally {

@@ -118,28 +118,18 @@ describe("useAuthProfile – activity ping", () => {
     // Flush profile sync
     await tick(100);
 
-    // The interval fires every 15s, but only pings if 60s since last ping.
-    // lastPingRef starts at 0, so first interval tick will ping.
-    // After that, need 60s before next ping.
+    // The interval fires every 15s, but only pings once 60s have elapsed
+    // since the effect seeded lastPingRef with the current time.
+    await tick(45000);
+    expect(client.post).toHaveBeenCalledTimes(0);
+
+    // 60s — 60s since the seed → first ping
     await tick(15000);
-    // First ping fires (Date.now() - 0 > 60s)
     expect(client.post).toHaveBeenCalledWith("/api/v1/users/me/ping");
     expect(client.post).toHaveBeenCalledTimes(1);
 
-    // After 30s total — only 15s since last ping → skip
-    await tick(15000);
-    expect(client.post).toHaveBeenCalledTimes(1);
-
-    // After 45s — 30s since last ping → skip
-    await tick(15000);
-    expect(client.post).toHaveBeenCalledTimes(1);
-
-    // After 60s — 45s since last ping → skip
-    await tick(15000);
-    expect(client.post).toHaveBeenCalledTimes(1);
-
-    // After 75s — 60s since last ping → fires again
-    await tick(15000);
+    // 120s — 60s since the first ping → fires again
+    await tick(60000);
     expect(client.post).toHaveBeenCalledTimes(2);
 
     // Unmount — cleanup clears the interval; no more pings
@@ -173,20 +163,17 @@ describe("useAuthProfile – activity ping", () => {
     // Flush async work
     await tick(100);
 
-    // First ping fires (Date.now() - 0 > 60s)
-    await tick(15000);
+    // 60s — first ping, succeeds
+    await tick(60000);
     expect(client.post).toHaveBeenCalledTimes(1);
 
-    // Skip at 30s, 45s, 60s (< 60s since last ping)
-    await tick(45000);
-    expect(client.post).toHaveBeenCalledTimes(1);
-
-    // At 75s — 60s since last ping → fires again (errors this time)
-    await tick(15000);
+    // 120s — 60s after the successful ping → fires again (errors this time)
+    await tick(60000);
     expect(client.post).toHaveBeenCalledTimes(2);
 
-    // At 135s — 60s since last ping → fires again, succeeds
-    await tick(60000);
+    // 135s — a failed ping leaves the timestamp untouched, so the next tick
+    // retries instead of waiting another 60s
+    await tick(15000);
     expect(client.post).toHaveBeenCalledTimes(3);
   });
 
@@ -209,8 +196,8 @@ describe("useAuthProfile – activity ping", () => {
     // Flush async work
     await tick(100);
 
-    // First interval at 15s — fires (Date.now() - 0 > 60s)
-    await tick(15000);
+    // First ping lands at the 60s mark (lastPingRef is seeded on mount)
+    await tick(60000);
     expect(client.post).toHaveBeenCalledTimes(1);
 
     // Unmount before next ping

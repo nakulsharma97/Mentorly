@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 
@@ -30,7 +31,7 @@ public class PayoutReversalService {
         }
 
         User user = userRepository.findByIdWithLock(unlockedEntry.getUser().getId())
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         WalletLedgerEntry entry = ledgerRepository.findByIdWithLock(ledgerEntryId).orElse(null);
         // FAILED is terminal. COMPLETED is deliberately NOT terminal here: a
         // gateway can reverse an already-settled transfer (Stripe sends
@@ -61,9 +62,8 @@ public class PayoutReversalService {
         reversal.setAmount(entry.getAmount().abs());
         reversal.setBalanceAfter(currentBalance.add(entry.getAmount().abs()));
         reversal.setCurrency(entry.getCurrency());
-        reversal.setDescription(reason == null || reason.isBlank()
-                ? "Reversal for failed payout"
-                : reason);
+        reversal.setDescription(com.mentorly.common.LedgerText.description(
+                reason == null || reason.isBlank() ? "Reversal for failed payout" : reason));
         reversal.setReferenceType("PAYOUT_REVERSAL");
         reversal.setReferenceId(ledgerEntryId);
         ledgerRepository.save(reversal);

@@ -141,16 +141,51 @@ class WalletControllerIntegrationTest {
         entry.setReferenceType("BOOKING");
         entry.setReferenceId(88L);
 
-        when(walletService.history(any(User.class))).thenReturn(List.of(entry));
+        when(walletService.historyPage(any(User.class), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(entry)));
 
         try {
             mockMvc.perform(get("/api/v1/wallet/ledger")
                             .contentType(MediaType.APPLICATION_JSON))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.message").value("Wallet ledger fetched"))
-                    .andExpect(jsonPath("$.data[0].id").value(1))
-                    .andExpect(jsonPath("$.data[0].type").value("EARNING"))
-                    .andExpect(jsonPath("$.data[0].description").value("Session earnings"));
+                    .andExpect(jsonPath("$.data.content[0].id").value(1))
+                    .andExpect(jsonPath("$.data.content[0].type").value("EARNING"))
+                    .andExpect(jsonPath("$.data.content[0].description").value("Session earnings"))
+                    // The ledger row must not carry the owner entity.
+                    .andExpect(jsonPath("$.data.content[0].user").doesNotExist());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void topUpIntentReturnsTheCheckoutHandoffNotTheRawGatewayMap() throws Exception {
+        User learner = createUser(60L, UserRole.LEARNER);
+        setSecurityContext(learner);
+
+        WalletTopUp topUp = WalletTopUp.builder()
+                .id(5L)
+                .orderId("TOPUP_5")
+                .gateway("razorpay")
+                .amount(new BigDecimal("500.00"))
+                .currency("INR")
+                .gatewayResponse(java.util.Map.of("id", "order_TOPUP5", "amount", 50000))
+                .build();
+        when(walletTopUpService.createTopUpIntent(any(User.class), any(), any()))
+                .thenReturn(topUp);
+
+        try {
+            mockMvc.perform(post("/api/v1/wallet/topup/intent")
+                            .header("Idempotency-Key", "topup-key-123")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"amount\":500.00,\"gateway\":\"razorpay\"}"))
+                    .andExpect(status().isOk())
+                    // The checkout widget reads these; they used to be hidden behind @JsonIgnore.
+                    .andExpect(jsonPath("$.data.checkout.gatewayOrderId").value("order_TOPUP5"))
+                    .andExpect(jsonPath("$.data.checkout.amountMinorUnits").value(50000))
+                    .andExpect(jsonPath("$.data.checkout.currency").value("INR"))
+                    .andExpect(jsonPath("$.data.gatewayResponse").doesNotExist());
         } finally {
             SecurityContextHolder.clearContext();
         }
@@ -160,7 +195,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawRejectsAmountBelowMinimum() throws Exception {
-        User learner = createUser(20L, UserRole.LEARNER);
+        User learner = createUser(20L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         // DTO validation should reject before reaching the service
@@ -183,7 +218,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawRejectsZeroAmount() throws Exception {
-        User learner = createUser(21L, UserRole.LEARNER);
+        User learner = createUser(21L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         try {
@@ -205,7 +240,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawRejectsNegativeAmount() throws Exception {
-        User learner = createUser(22L, UserRole.LEARNER);
+        User learner = createUser(22L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         try {
@@ -227,7 +262,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawRejectsMissingAmount() throws Exception {
-        User learner = createUser(23L, UserRole.LEARNER);
+        User learner = createUser(23L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         try {
@@ -250,7 +285,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawRejectsInsufficientBalance() throws Exception {
-        User learner = createUser(30L, UserRole.LEARNER);
+        User learner = createUser(30L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         when(walletService.withdraw(any(User.class), any(), any()))
@@ -278,7 +313,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawReturnsSuccess() throws Exception {
-        User learner = createUser(40L, UserRole.LEARNER);
+        User learner = createUser(40L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         WalletLedgerEntry entry = new WalletLedgerEntry();
@@ -318,7 +353,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawWithExactMinAmountReturnsSuccess() throws Exception {
-        User learner = createUser(41L, UserRole.LEARNER);
+        User learner = createUser(41L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         WalletLedgerEntry entry = new WalletLedgerEntry();
@@ -357,7 +392,7 @@ class WalletControllerIntegrationTest {
 
     @Test
     void withdrawWithoutDescriptionAndMethodReturnsSuccess() throws Exception {
-        User learner = createUser(50L, UserRole.LEARNER);
+        User learner = createUser(50L, UserRole.MENTOR);
         setSecurityContext(learner);
 
         WalletLedgerEntry entry = new WalletLedgerEntry();

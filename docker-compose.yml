@@ -1,13 +1,6 @@
 services:
   mysql:
     image: mysql:8.4
-    # --default-authentication-plugin was removed in MySQL 8.0.30+ and the
-    # option is ignored (with a warning) in 8.4. The container still starts,
-    # and the default caching_sha2_password plugin works with the JDBC URL
-    # allowPublicKeyRetrieval=true. Kept here for backwards compatibility with
-    # older Compose setups; safe to remove once all deployments are on 8.4+.
-    command:
-      - --default-authentication-plugin=mysql_native_password
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:?MYSQL_DATABASE must be set}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
@@ -54,10 +47,39 @@ services:
       APP_PAYMENT_RAZORPAY_KEY_SECRET: ${APP_PAYMENT_RAZORPAY_KEY_SECRET:-}
       APP_PAYMENT_RAZORPAY_WEBHOOK_SECRET: ${APP_PAYMENT_RAZORPAY_WEBHOOK_SECRET:-}
       APP_PAYOUT_RAZORPAY_WEBHOOK_SECRET: ${APP_PAYOUT_RAZORPAY_WEBHOOK_SECRET:-}
-      APP_PAYMENT_RAZORPAY_FAIL_ON_PLACEHOLDER: ${APP_PAYMENT_RAZORPAY_FAIL_ON_PLACEHOLDER:-false}
+      # Set false only for a throwaway first deploy. Real credentials are required otherwise.
+      APP_PAYMENT_RAZORPAY_FAIL_ON_PLACEHOLDER: ${APP_PAYMENT_RAZORPAY_FAIL_ON_PLACEHOLDER:-true}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_CONNECT_WEBHOOK_SECRET: ${STRIPE_CONNECT_WEBHOOK_SECRET:-}
+      APP_TRUSTED_PROXY_HOPS: ${APP_TRUSTED_PROXY_HOPS:-1}
+      APP_FILES_UPLOAD_DIR: ${APP_FILES_UPLOAD_DIR:-uploads}
+      # Same fail-fast guard as Razorpay above; the prod profile defaults it to
+      # true, so a .env can still opt out for a throwaway first deploy.
+      APP_PAYMENT_STRIPE_FAIL_ON_PLACEHOLDER: ${APP_PAYMENT_STRIPE_FAIL_ON_PLACEHOLDER:-true}
+      # Public SPA origin, used in password-reset and Google Calendar links.
+      # Without the passthrough those links pointed at localhost:5174.
+      APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-http://localhost:5174}
+      # Origin(s) allowed to open /ws and /ws/stomp. A real-domain deployment
+      # MUST set this to the public origin or chat/notifications are rejected.
+      APP_WEBSOCKET_ALLOWED_ORIGINS: ${APP_WEBSOCKET_ALLOWED_ORIGINS:-http://localhost:5174,http://127.0.0.1:5174}
+      # Email (signup OTP / password reset). These were documented in
+      # .env.example but never reached the container, so enabling email in a
+      # compose deployment was impossible and OTP answered 503 forever.
+      APP_EMAIL_ENABLED: ${APP_EMAIL_ENABLED:-false}
+      APP_EMAIL_PROVIDER: ${APP_EMAIL_PROVIDER:-SMTP}
+      APP_EMAIL_FROM: ${APP_EMAIL_FROM:-no-reply@mentorly.app}
+      APP_EMAIL_FROM_NAME: ${APP_EMAIL_FROM_NAME:-Mentorly}
+      MAIL_HOST: ${MAIL_HOST:-smtp.resend.com}
+      MAIL_PORT: ${MAIL_PORT:-465}
+      MAIL_USERNAME: ${MAIL_USERNAME:-resend}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_SSL_ENABLE: ${MAIL_SSL_ENABLE:-true}
+      MAIL_STARTTLS_ENABLE: ${MAIL_STARTTLS_ENABLE:-false}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+    volumes:
+      - uploads_data:/app/uploads
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped
@@ -80,6 +102,9 @@ services:
         # Public payment keys (safe to expose in browser bundle)
         VITE_RAZORPAY_KEY_ID: ${VITE_RAZORPAY_KEY_ID:-}
         VITE_STRIPE_PUBLISHABLE_KEY: ${VITE_STRIPE_PUBLISHABLE_KEY:-}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_ENABLE_MONITORING: ${VITE_ENABLE_MONITORING:-}
+        VITE_MONITORING_ENDPOINT: ${VITE_MONITORING_ENDPOINT:-}
     depends_on:
       - backend
     ports:
@@ -114,6 +139,7 @@ services:
 
 volumes:
   mysql_data:
+  uploads_data:
   certbot_conf:
   certbot_www:
   certs:

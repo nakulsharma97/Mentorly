@@ -1,5 +1,6 @@
 package com.mentorly.wallet;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.IdempotencyKeySupport;
 import com.mentorly.payment.PaymentGateway;
 import com.mentorly.payment.PaymentService;
@@ -28,6 +29,7 @@ import java.util.UUID;
 public class WalletTopUpService {
 
     private static final BigDecimal MIN_TOPUP_AMOUNT = new BigDecimal("10.00");
+    private static final BigDecimal MAX_TOPUP_AMOUNT = new BigDecimal("9999999999.99");
 
     private final WalletTopUpRepository topUpRepository;
     private final WalletService walletService;
@@ -51,8 +53,20 @@ public class WalletTopUpService {
         if (amount.compareTo(MIN_TOPUP_AMOUNT) < 0) {
             throw new IllegalArgumentException("Minimum top-up amount is ₹" + MIN_TOPUP_AMOUNT);
         }
+        try {
+            amount.setScale(2, java.math.RoundingMode.UNNECESSARY);
+        } catch (ArithmeticException ex) {
+            throw new IllegalArgumentException("Top-up amount cannot have more than 2 decimal places", ex);
+        }
+        if (amount.compareTo(MAX_TOPUP_AMOUNT) > 0) {
+            throw new IllegalArgumentException("Top-up amount exceeds the maximum supported amount");
+        }
         if (gatewaySlug == null || gatewaySlug.isBlank()) {
             gatewaySlug = "stripe";
+        }
+        gatewaySlug = gatewaySlug.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!"stripe".equals(gatewaySlug) && !"razorpay".equals(gatewaySlug)) {
+            throw new IllegalArgumentException("Unsupported wallet top-up gateway: " + gatewaySlug);
         }
 
         String orderId = "TOPUP_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
@@ -107,12 +121,12 @@ public class WalletTopUpService {
     @Transactional
     public WalletTopUp verifyTopUp(User currentUser, String orderId, String gatewayPaymentId, String signature) {
        WalletTopUp topUp = topUpRepository.findByOrderId(orderId)
-        .orElseThrow(() -> new IllegalArgumentException("Top-up not found: " + orderId));
+        .orElseThrow(() -> new ResourceNotFoundException("Top-up not found: " + orderId));
 
 // Re-load the row with a database lock before processing.
 // This prevents /verify and webhook from crediting the same top-up concurrently.
 topUp = topUpRepository.findByIdWithLock(topUp.getId())
-        .orElseThrow(() -> new IllegalArgumentException("Top-up not found: " + orderId));
+        .orElseThrow(() -> new ResourceNotFoundException("Top-up not found: " + orderId));
 
         if (!topUp.getUser().getId().equals(currentUser.getId())) {
             throw new IllegalArgumentException("You can only verify your own top-up");
@@ -157,12 +171,15 @@ topUp = topUpRepository.findByIdWithLock(topUp.getId())
         }
 
         PaymentGateway gateway = paymentService.resolveGateway(topUp.getGateway());
+        Map<String, String> verificationParams = Map.of(
+                "expectedAmountMinor",
+                String.valueOf(com.mentorly.common.Money.toMinorUnits(topUp.getAmount())));
 
         boolean verified = gateway.verifyPayment(
                 gatewayPaymentId,
                 orderIdForVerification,
                 signature,
-                null);
+                verificationParams);
         if (!verified) {
             topUp.setStatus(WalletTopUpStatus.FAILED);
             topUpRepository.save(topUp);
@@ -187,18 +204,36 @@ topUp = topUpRepository.findByIdWithLock(topUp.getId())
      */
     @Transactional
     public WalletTopUp handleWebhook(
+            String gatewaySlug,
+            String eventType,
             String orderId,
             String gatewayOrderId,
             String gatewayPaymentId,
-            BigDecimal gatewayAmount) {
+            BigDecimal gatewayAmount,
+            String gatewayCurrency) {
 
         WalletTopUp topUp = topUpRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Top-up not found for webhook: " + orderId));
+        topUp = topUpRepository.findByIdWithLock(topUp.getId())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Top-up not found for webhook: " + orderId));
+
+        if (gatewaySlug == null || !topUp.getGateway().equalsIgnoreCase(gatewaySlug)) {
+            throw new IllegalArgumentException("Webhook gateway does not match this top-up");
+        }
+
+        // Only a confirmed-success event may credit a wallet. created/authorized/
+        // failed/expired events are ignored rather than trusted because they carry
+        // an amount and a payment id too.
+        if (!isSuccessfulPaymentEvent(topUp.getGateway(), eventType)) {
+            log.info("Ignoring non-success wallet top-up webhook: gateway={}, eventType={}, orderId={}",
+                    gatewaySlug, eventType, orderId);
+            return topUp;
+        }
 
         // Already credited -> do nothing.
-        if (topUp.getStatus() == WalletTopUpStatus.SUCCEEDED
-                && topUp.isWalletCredited()) {
+        if (topUp.isWalletCredited()) {
 
             log.info(
                     "Webhook top-up already processed: orderId={}",
@@ -212,57 +247,42 @@ topUp = topUpRepository.findByIdWithLock(topUp.getId())
             throw new IllegalArgumentException(
                     "Gateway payment ID is missing");
         }
-        if ("razorpay".equalsIgnoreCase(topUp.getGateway())) {
-
-            String expectedGatewayOrderId = topUp.getGatewayOrderId();
-
-            if (expectedGatewayOrderId == null
-                    || expectedGatewayOrderId.isBlank()) {
-                throw new IllegalStateException(
-                        "Gateway order ID is missing for Razorpay top-up");
-            }
-
-            if (gatewayOrderId == null
-                    || !expectedGatewayOrderId.equals(gatewayOrderId)) {
-
-                throw new IllegalArgumentException(
-                        "Razorpay order ID does not match this top-up");
-            }
-
-            PaymentGateway gateway = paymentService.resolveGateway(topUp.getGateway());
-
-            String gatewayStatus = gateway.fetchPaymentStatus(gatewayPaymentId);
-
-            if (gatewayStatus == null
-                    || !("captured".equalsIgnoreCase(gatewayStatus)
-                            || "completed".equalsIgnoreCase(gatewayStatus))) {
-
-                log.warn(
-                        "Razorpay top-up webhook payment is not successful: "
-                                + "paymentId={}, status={}",
-                        gatewayPaymentId,
-                        gatewayStatus);
-
-                return topUp;
-            }
+        String expectedGatewayOrderId = topUp.getGatewayOrderId();
+        if (expectedGatewayOrderId == null || expectedGatewayOrderId.isBlank()) {
+            throw new IllegalStateException("Gateway order ID is missing for top-up");
         }
-        // For Razorpay, make sure the webhook payment matches
-        // the order that created this top-up.
-        
-
-        // Validate amount.
-        if (gatewayAmount != null
-                && topUp.getAmount().compareTo(gatewayAmount) != 0) {
-
-            log.warn(
-                    "Webhook amount mismatch: top-up expects={}, webhook sent={}",
-                    topUp.getAmount(),
-                    gatewayAmount);
-
+        if (gatewayOrderId == null || !expectedGatewayOrderId.equals(gatewayOrderId)) {
+            throw new IllegalArgumentException("Gateway order ID does not match this top-up");
+        }
+        if (topUp.getGatewayPaymentId() != null
+                && !topUp.getGatewayPaymentId().isBlank()
+                && !topUp.getGatewayPaymentId().equals(gatewayPaymentId)) {
+            throw new IllegalArgumentException("Gateway payment ID does not match this top-up");
+        }
+        if (gatewayAmount == null || topUp.getAmount().compareTo(gatewayAmount) != 0) {
+            log.warn("Webhook amount mismatch: top-up expects={}, webhook sent={}",
+                    topUp.getAmount(), gatewayAmount);
             topUp.setStatus(WalletTopUpStatus.FAILED);
             topUpRepository.save(topUp);
-
             return topUp;
+        }
+        if (gatewayCurrency == null || !topUp.getCurrency().equalsIgnoreCase(gatewayCurrency)) {
+            log.warn("Webhook currency mismatch: top-up expects={}, webhook sent={}",
+                    topUp.getCurrency(), gatewayCurrency);
+            topUp.setStatus(WalletTopUpStatus.FAILED);
+            topUpRepository.save(topUp);
+            return topUp;
+        }
+
+        // Confirm success with the gateway for EVERY gateway — a valid signature
+        // only proves the event is authentic, not that the money was captured.
+        PaymentGateway gateway = paymentService.resolveGateway(topUp.getGateway());
+        String gatewayStatus = gateway.fetchPaymentStatus(gatewayPaymentId);
+        if (!isSuccessfulGatewayStatus(gatewayStatus)) {
+            log.warn("Top-up webhook payment is not successful: gateway={}, paymentId={}, status={}",
+                    topUp.getGateway(), gatewayPaymentId, gatewayStatus);
+            throw new IllegalStateException(
+                    "The gateway has not confirmed the wallet top-up payment");
         }
 
         // Store the real gateway payment ID.
@@ -273,22 +293,52 @@ topUp = topUpRepository.findByIdWithLock(topUp.getId())
 
         topUpRepository.save(topUp);
 
-        // Credit wallet exactly once. Wrap in try-catch so that a wallet
-        // write failure marks the top-up as FAILED rather than rolling back
-        // the entire transaction — which would lose the webhook event and
-        // leave the top-up permanently stuck (the next webhook delivery
-        // would be deduplicated and ignored).
-        try {
-            creditWallet(topUp, topUp.getUser().getId());
-            log.info("Webhook wallet credited: orderId={}, userId={}, amount={}",
-                    orderId, topUp.getUser().getId(), topUp.getAmount());
-        } catch (Exception e) {
-            log.error("Webhook wallet credit failed for orderId={}: {}", orderId, e.getMessage(), e);
+        // A failed credit must roll back this transaction, including webhook
+        // deduplication, so the gateway's retry can safely attempt it again.
+        creditWallet(topUp, topUp.getUser().getId());
+        log.info("Webhook wallet credited: orderId={}, userId={}, amount={}",
+                orderId, topUp.getUser().getId(), topUp.getAmount());
+
+        return topUp;
+    }
+
+    /** Success events that may credit a wallet, per gateway. */
+    static boolean isSuccessfulPaymentEvent(String gateway, String eventType) {
+        if (gateway == null || eventType == null) {
+            return false;
+        }
+        if ("razorpay".equalsIgnoreCase(gateway)) {
+            return "payment.captured".equals(eventType);
+        }
+        if ("stripe".equalsIgnoreCase(gateway)) {
+            return "payment_intent.succeeded".equals(eventType)
+                    || "charge.succeeded".equals(eventType)
+                    || "charge.captured".equals(eventType);
+        }
+        return false;
+    }
+
+    private static boolean isSuccessfulGatewayStatus(String status) {
+        return "captured".equalsIgnoreCase(status)
+                || "succeeded".equalsIgnoreCase(status)
+                || "completed".equalsIgnoreCase(status);
+    }
+
+    @Transactional
+    public void handleFailureWebhook(String gatewaySlug, String orderId) {
+        WalletTopUp topUp = topUpRepository.findByOrderId(orderId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Top-up not found for webhook: " + orderId));
+        topUp = topUpRepository.findByIdWithLock(topUp.getId())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Top-up not found for webhook: " + orderId));
+        if (gatewaySlug == null || !topUp.getGateway().equalsIgnoreCase(gatewaySlug)) {
+            throw new IllegalArgumentException("Webhook gateway does not match this top-up");
+        }
+        if (!topUp.isWalletCredited() && topUp.getStatus() == WalletTopUpStatus.INITIATED) {
             topUp.setStatus(WalletTopUpStatus.FAILED);
             topUpRepository.save(topUp);
         }
-
-        return topUp;
     }
 
     /**

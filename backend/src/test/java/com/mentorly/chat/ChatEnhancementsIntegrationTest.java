@@ -260,6 +260,22 @@ class ChatEnhancementsIntegrationTest {
                 .andExpect(jsonPath("$.data[0].sessionCount").value(3));
     }
 
+    @Test
+    void givenHugePageNumber_whenListingConversations_thenEmptyPageInsteadOfError() throws Exception {
+        SkillSession session = persistSession(bob, "Spring Boot");
+        persistBooking(alice, session);
+
+        // page * size used to overflow int: the negative offset made subList
+        // throw, so an out-of-range page answered 500 instead of an empty list.
+        mockMvc.perform(get("/api/v1/chat/conversations")
+                        .param("page", String.valueOf(Integer.MAX_VALUE))
+                        .param("size", "50")
+                        .with(csrf())
+                        .with(user(alice)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+    }
+
     // ── Helpers ──
 
     private User createUser(String email, String username, UserRole role) {

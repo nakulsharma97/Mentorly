@@ -1,7 +1,9 @@
 package com.mentorly.wallet;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.payout.RazorpayRouteService;
 import com.mentorly.payout.StripeConnectService;
+import com.mentorly.common.LedgerText;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +37,33 @@ public class WalletService {
         return ledgerRepository.findByUserIdOrderByCreatedAtDescIdDesc(user.getId());
     }
 
+    /** Paged ledger history, newest first (created_at ties broken by id). */
+    public org.springframework.data.domain.Page<WalletLedgerEntry> historyPage(
+            User user, org.springframework.data.domain.Pageable pageable) {
+        return ledgerRepository.findByUserId(user.getId(), pageable);
+    }
+
+    /**
+     * Money the user may withdraw.
+     *
+     * <p>Only earnings (minus withdrawals already taken) are withdrawable; card
+     * top-ups are spendable on sessions but never cashable, which is what stops a
+     * learner from topping up and immediately cashing out. A refunded payout
+     * returns as a REFUND entry, so it is counted back in.
+     */
+    public BigDecimal withdrawableBalance(User user) {
+        BigDecimal total = ledgerRepository.sumAmountByUserIdAndTypeIn(
+                user.getId(),
+                List.of(WalletTransactionType.EARNING, WalletTransactionType.WITHDRAWAL,
+                        WalletTransactionType.REFUND));
+        if (total == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal balance = balance(user).balance();
+        // Never promise more than the account actually holds.
+        return total.min(balance).max(BigDecimal.ZERO);
+    }
+
     public WalletBalance balance(User user) {
         BigDecimal balance = ledgerRepository.findFirstByUserIdOrderByCreatedAtDescIdDesc(user.getId())
                 .map(WalletLedgerEntry::getBalanceAfter)
@@ -50,7 +79,7 @@ public class WalletService {
     @Transactional
     public WalletLedgerEntry addEntryForUser(Long userId, WalletEntryRequest request) {
         User user = userRepository.findByIdWithLock(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         BigDecimal currentBalance = balance(user).balance();
         BigDecimal signedAmount = switch (request.type()) {
@@ -69,7 +98,9 @@ public class WalletService {
         entry.setAmount(signedAmount);
         entry.setBalanceAfter(nextBalance);
         entry.setCurrency(request.currency() == null || request.currency().isBlank() ? "INR" : request.currency());
-        entry.setDescription(request.description());
+        // Single choke point for every wallet write: a long session title or note
+        // must never make a ledger insert fail.
+        entry.setDescription(LedgerText.description(request.description()));
         entry.setReferenceType(request.referenceType());
         entry.setReferenceId(request.referenceId());
         return ledgerRepository.save(entry);
@@ -81,6 +112,9 @@ public class WalletService {
      * gateway call runs without a database transaction or wallet lock.
      */
     public WalletLedgerEntry withdraw(User currentUser, WithdrawRequest request, String idempotencyKey) {
+        if (request.description() != null && request.description().length() > 255) {
+            throw new IllegalArgumentException("Withdrawal description must be at most 255 characters");
+        }
         WalletWithdrawalTransactionService.WithdrawalPreparation preparation =
                 withdrawalTransactionService.prepare(currentUser, request, idempotencyKey);
         if (preparation.replay()) {

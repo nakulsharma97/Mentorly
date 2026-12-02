@@ -215,7 +215,7 @@ public class StripeConnectService {
         }
 
         try {
-            long amountSmallestUnit = amount.movePointRight(2).longValueExact();
+            long amountSmallestUnit = com.mentorly.common.Money.toMinorUnits(amount);
 
             TransferCreateParams params = TransferCreateParams.builder()
                     .setAmount(amountSmallestUnit)

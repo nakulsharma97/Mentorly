@@ -7,7 +7,9 @@ import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +33,11 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class FavoriteMentorService {
 
+    /** Default page size for paged list endpoints. */
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    /** Hard ceiling for a requested page size. */
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final SavedMentorRepository savedMentorRepository;
     private final UserRepository userRepository;
     private final MentorReviewRepository mentorReviewRepository;
@@ -39,8 +46,14 @@ public class FavoriteMentorService {
     /** Lists all mentors favorited by the given learner (rich, batched DTOs). */
     @Transactional(readOnly = true)
     public List<SavedMentorDto> listFavorites(User learner) {
+        return listFavorites(learner, 0, DEFAULT_PAGE_SIZE);
+    }
+
+    /** Paged favorites: bookmarks are unbounded over time. */
+    public List<SavedMentorDto> listFavorites(User learner, int page, int size) {
         requireLearner(learner);
-        List<SavedMentor> saved = savedMentorRepository.findByLearnerId(learner.getId());
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
+        List<SavedMentor> saved = savedMentorRepository.findByLearnerId(learner.getId(), pageable);
         if (saved.isEmpty()) {
             return List.of();
         }

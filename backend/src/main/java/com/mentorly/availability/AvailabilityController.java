@@ -1,5 +1,6 @@
 package com.mentorly.availability;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.ProfileCompletionGuard;
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -44,6 +46,16 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AvailabilityController {
 
+    /**
+     * Slots per user are inherently few (a week of windows), but the endpoints
+     * returned however many rows existed. Bound the read so a pathological
+     * account cannot make every calendar request expensive.
+     */
+    private static final int MAX_SLOTS_PER_USER = 200;
+
+    /** Upper bound for a computed overlap/response list. */
+    private static final int MAX_SLOTS_RESPONSE = 200;
+
     private static final Logger LOG = LoggerFactory.getLogger(AvailabilityController.class);
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
 
@@ -57,8 +69,10 @@ public class AvailabilityController {
             @AuthenticationPrincipal User user,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        // Clamped: a negative page made PageRequest throw a 500.
         Page<SlotResponse> slots = slotRepository
-                .findByUserIdAndActiveTrue(user.getId(), PageRequest.of(page, Math.min(size, 50)))
+                .findByUserIdAndActiveTrue(user.getId(),
+                        PageRequest.of(Math.max(0, page), Math.min(Math.max(size, 1), 50)))
                 .map(SlotResponse::fromEntity);
         return new ApiResponse<>("Availability slots fetched", slots);
     }
@@ -113,10 +127,18 @@ public class AvailabilityController {
         validateSlotRequest(req);
 
         UserAvailabilitySlot slot = slotRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Availability slot not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Availability slot not found"));
         if (!slot.getUser().getId().equals(user.getId())) {
             throw new IllegalArgumentException("Cannot update another user's slot");
         }
+
+        // The window this slot used to publish: sessions generated for it must
+        // not survive a time change, or the mentor stays bookable in a window
+        // they have withdrawn.
+        Integer previousDayOfWeek = slot.getDayOfWeek();
+        String previousStartTime = slot.getStartTime();
+        String previousEndTime = slot.getEndTime();
+        String previousTimezone = slot.getTimezone();
 
         slot.setDayOfWeek(req.dayOfWeek());
         slot.setStartTime(req.startTime());
@@ -125,6 +147,15 @@ public class AvailabilityController {
         slot.setActive(req.active() == null || req.active());
         UserAvailabilitySlot saved = slotRepository.save(slot);
         LOG.info("Availability slot updated id={} for userId={}", saved.getId(), user.getId());
+
+        boolean windowChanged = !java.util.Objects.equals(previousDayOfWeek, req.dayOfWeek())
+                || !java.util.Objects.equals(previousStartTime, req.startTime())
+                || !java.util.Objects.equals(previousEndTime, req.endTime())
+                || !java.util.Objects.equals(previousTimezone, req.timezone());
+        if (windowChanged) {
+            sessionAutoCreationService.cancelSessionsForWindow(user, previousDayOfWeek,
+                    previousStartTime, previousEndTime, previousTimezone);
+        }
 
         // Auto-create sessions from this updated availability slot (for future dates)
         try {
@@ -139,12 +170,17 @@ public class AvailabilityController {
     }
 
     @DeleteMapping("/my-slots/{id}")
+    @Transactional
     public ApiResponse<Boolean> deleteSlot(@AuthenticationPrincipal User user, @PathVariable Long id) {
         UserAvailabilitySlot slot = slotRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Availability slot not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Availability slot not found"));
         if (!slot.getUser().getId().equals(user.getId())) {
             throw new IllegalArgumentException("Cannot delete another user's slot");
         }
+        // Withdrawing availability must withdraw the marketplace sessions it
+        // generated — removing just the row left them public and bookable.
+        sessionAutoCreationService.cancelSessionsForWindow(user, slot.getDayOfWeek(),
+                slot.getStartTime(), slot.getEndTime(), slot.getTimezone());
         slotRepository.delete(slot);
         return new ApiResponse<>("Availability slot deleted", true);
     }
@@ -157,6 +193,7 @@ public class AvailabilityController {
         ZoneId targetZone = ZoneId.of(targetTimezone);
 
         List<SlotView> slots = slotRepository.findByUserIdAndActiveTrue(mentorId).stream()
+                .limit(MAX_SLOTS_PER_USER)
                 .map(slot -> convertSlotToTargetTimezone(slot, targetZone))
                 .sorted(Comparator.comparing(SlotView::dayOfWeek).thenComparing(SlotView::startTime))
                 .toList();
@@ -173,15 +210,18 @@ public class AvailabilityController {
         ZoneId targetZone = ZoneId.of(targetTimezone);
 
         List<SlotView> mentorSlots = slotRepository.findByUserIdAndActiveTrue(mentorId).stream()
+                .limit(MAX_SLOTS_PER_USER)
                 .map(slot -> convertSlotToTargetTimezone(slot, targetZone))
                 .toList();
 
         List<SlotView> learnerSlots = slotRepository.findByUserIdAndActiveTrue(currentUser.getId()).stream()
+                .limit(MAX_SLOTS_PER_USER)
                 .map(slot -> convertSlotToTargetTimezone(slot, targetZone))
                 .toList();
 
         if (learnerSlots.isEmpty()) {
-            return new ApiResponse<>("Overlap slots fetched", mentorSlots);
+            return new ApiResponse<>("Overlap slots fetched",
+                    mentorSlots.stream().limit(MAX_SLOTS_RESPONSE).toList());
         }
 
         List<SlotView> overlapSlots = new ArrayList<>();
@@ -206,7 +246,8 @@ public class AvailabilityController {
         }
 
         overlapSlots.sort(Comparator.comparing(SlotView::dayOfWeek).thenComparing(SlotView::startTime));
-        return new ApiResponse<>("Overlap slots fetched", overlapSlots);
+        return new ApiResponse<>("Overlap slots fetched",
+                overlapSlots.stream().limit(MAX_SLOTS_RESPONSE).toList());
     }
 
     @GetMapping("/recommendations")

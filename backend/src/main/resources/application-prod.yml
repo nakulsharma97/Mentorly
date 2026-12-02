@@ -20,6 +20,12 @@ app:
     payment:
       max-per-minute: ${APP_RATE_LIMIT_PAYMENT_PER_MINUTE:20}
   payment:
+    stripe:
+      # Fail startup if placeholder/test Stripe keys are configured (the test
+      # key is public). This guard used to be nested under
+      # app.rate-limit.payment.stripe, where nothing reads it, so prod booted
+      # with sk_test_xxxxxxxxxxxx and only failed at checkout.
+      fail-on-placeholder: ${APP_PAYMENT_STRIPE_FAIL_ON_PLACEHOLDER:true}
     razorpay:
       # Fail startup if placeholder/test Razorpay keys are configured. The test
       # secret is public and lets anyone forge webhook signatures.

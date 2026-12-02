@@ -42,6 +42,11 @@ public class StatsService {
      * unset): nothing else ever evicts {@code communityStats}, so without this
      * sweep the landing-page counters froze at their first value for the whole
      * life of the process. Redis entries already expire on their 30 s TTL.
+     *
+     * <p>Deliberately <em>not</em> wrapped in {@link com.mentorly.common.SchedulerLockService}:
+     * with Redis off the cache is per-JVM ({@code ConcurrentMapCacheManager}), so
+     * a leader-only clear would leave every peer's cache stale forever — the very
+     * bug this sweep exists to prevent.
      */
     @Scheduled(fixedDelayString = "60000")
     public void evictStaleCommunityStats() {

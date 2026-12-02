@@ -71,6 +71,53 @@ describe('AnalyticsPage learner behavior', () => {
     localStorage.clear();
   });
 
+  it('loads every page of bookings and payments instead of only the newest 20', async () => {
+    const olderBooking = {
+      id: 99,
+      bookingStatus: 'COMPLETED',
+      session: {
+        title: 'Older Session',
+        startTime: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
+        endTime: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000 + 3600000).toISOString(),
+        mentor: { id: 12, fullName: 'Older Mentor' },
+      },
+    };
+
+    client.get.mockImplementation((url, config) => {
+      if (url === '/api/v1/bookings') {
+        const page = config?.params?.page ?? 0;
+        return Promise.resolve({
+          data: {
+            data: page === 0
+              ? { content: [], totalElements: 1, totalPages: 2 }
+              : { content: [olderBooking], totalElements: 1, totalPages: 2 },
+          },
+        });
+      }
+      if (url === '/api/v1/payments') {
+        return Promise.resolve({ data: { data: { content: [], totalPages: 1 } } });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <AnalyticsPage profile={{ role: 'LEARNER' }} />
+      </MemoryRouter>
+    );
+
+    // The second page must be requested and its mentor must reach the page.
+    await waitFor(() => {
+      expect(client.get).toHaveBeenCalledWith('/api/v1/bookings', {
+        params: { page: 0, size: 100 },
+      });
+      expect(client.get).toHaveBeenCalledWith('/api/v1/bookings', {
+        params: { page: 1, size: 100 },
+      });
+    });
+    expect(await screen.findByText('Older Mentor')).toBeInTheDocument();
+  });
+
   it.each([7, 30, 90])('builds CSV content with expected headers for %i day range', (days) => {
     const csv = buildLearnerHistoryCsv({
       rangeDays: days,

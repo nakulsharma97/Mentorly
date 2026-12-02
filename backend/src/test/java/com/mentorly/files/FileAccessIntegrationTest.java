@@ -169,7 +169,8 @@ class FileAccessIntegrationTest {
 
     @Test
     void upload_returnsProtectedContentUrl() throws Exception {
-        MvcResult result = upload(owner, "image.png", "image/png", new byte[]{1, 2, 3, 4}, null, null);
+        MvcResult result = upload(owner, "image.png", "image/png",
+                new byte[]{(byte)0x89,'P','N','G','\r','\n',(byte)0x1a,'\n'}, null, null);
         String url = readUrl(result);
 
         assertThat(url).startsWith("/api/v1/files/");
@@ -193,7 +194,8 @@ class FileAccessIntegrationTest {
 
     @Test
     void download_unrelatedAuthenticatedUserIsRejected() throws Exception {
-        MvcResult uploadResult = upload(owner, "secret.png", "image/png", new byte[]{9, 9}, null, null);
+        MvcResult uploadResult = upload(owner, "secret.png", "image/png",
+                new byte[]{(byte)0x89,'P','N','G','\r','\n',(byte)0x1a,'\n'}, null, null);
         String url = readUrl(uploadResult);
 
         mockMvc.perform(get(url).with(user(stranger)))
@@ -204,7 +206,8 @@ class FileAccessIntegrationTest {
 
     @Test
     void download_anonymousCallerIsRejected() throws Exception {
-        MvcResult uploadResult = upload(owner, "secret.png", "image/png", new byte[]{9, 9}, null, null);
+        MvcResult uploadResult = upload(owner, "secret.png", "image/png",
+                new byte[]{(byte)0x89,'P','N','G','\r','\n',(byte)0x1a,'\n'}, null, null);
         String url = readUrl(uploadResult);
 
         mockMvc.perform(get(url))
@@ -215,7 +218,7 @@ class FileAccessIntegrationTest {
 
     @Test
     void download_adminCanFetchAnyFile() throws Exception {
-        MvcResult uploadResult = upload(owner, "doc.pdf", "application/pdf", new byte[]{1, 2, 3}, null, null);
+        MvcResult uploadResult = upload(owner, "doc.pdf", "application/pdf", PDF_BYTES, null, null);
         String url = readUrl(uploadResult);
 
         mockMvc.perform(get(url).with(user(admin)))
@@ -228,7 +231,7 @@ class FileAccessIntegrationTest {
     void download_bookingLearnerAndMentorCanFetchAttachment() throws Exception {
         Booking booking = createBooking(session, learner);
 
-        MvcResult uploadResult = upload(mentor, "handout.pdf", "application/pdf", new byte[]{5, 5, 5},
+        MvcResult uploadResult = upload(mentor, "handout.pdf", "application/pdf", PDF_BYTES,
                 StoredFileService.CONTEXT_BOOKING_CHAT, booking.getId());
         String url = readUrl(uploadResult);
 
@@ -322,7 +325,8 @@ class FileAccessIntegrationTest {
     void download_directConversationParticipantsCanFetchAttachment() throws Exception {
         DirectConversation conversation = createConversation(owner, stranger);
 
-        MvcResult uploadResult = upload(owner, "photo.png", "image/png", new byte[]{7, 7},
+        MvcResult uploadResult = upload(owner, "photo.png", "image/png",
+                new byte[]{(byte)0x89,'P','N','G','\r','\n',(byte)0x1a,'\n'},
                 StoredFileService.CONTEXT_DIRECT_CHAT, conversation.getId());
         String url = readUrl(uploadResult);
 
@@ -337,7 +341,8 @@ class FileAccessIntegrationTest {
 
     @Test
     void download_expiredFileIsRejected() throws Exception {
-        MvcResult uploadResult = upload(owner, "old.png", "image/png", new byte[]{1}, null, null);
+        MvcResult uploadResult = upload(owner, "old.png", "image/png",
+                new byte[]{(byte)0x89,'P','N','G','\r','\n',(byte)0x1a,'\n'}, null, null);
         String url = readUrl(uploadResult);
         long fileId = extractId(url);
 
@@ -359,6 +364,9 @@ class FileAccessIntegrationTest {
     }
 
     // ── Helpers ──
+
+    /** Real PDF magic bytes: uploads validate the content against the declared type. */
+    private static final byte[] PDF_BYTES = "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n".getBytes();
 
     private MvcResult upload(User uploader, String filename, String contentType, byte[] bytes,
             String contextType, Long contextId) throws Exception {

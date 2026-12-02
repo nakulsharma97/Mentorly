@@ -188,7 +188,10 @@ public class MentorSearchController {
                                                                 null, // savedLearnerId - not filtered by default
                                                                 "recent", // default sort
                                                                 safeSize,
-                                                                safePage * safeSize),
+                                                                // long arithmetic: page * size overflows int for a
+                                                                // large page, which used to send the query a negative
+                                                                // offset (500) instead of an empty page.
+                                                                (int) Math.min((long) safePage * safeSize, Integer.MAX_VALUE)),
                                                 pageable,
                                                 userRepository.countMentorsAdvanced(
                                                                 normalizedQuery,

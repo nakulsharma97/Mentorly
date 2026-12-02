@@ -1,5 +1,6 @@
 package com.mentorly.admin;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.auth.AuthService;
 import com.mentorly.common.AuditLog;
 import com.mentorly.common.AuditLogRepository;
@@ -79,7 +80,7 @@ public class AdminService {
     @Transactional
     public void deleteUser(User currentUser, Long userId, String email, String name) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         if (user.getDeletedAt() != null) {
             // Already deleted (retried request): keep the state, log nothing twice.
@@ -125,7 +126,7 @@ public class AdminService {
     @Transactional
     public void deleteSession(User currentUser, Long sessionId) {
         SkillSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
 
         long bookingCount = bookingRepository.countBySessionId(sessionId);
         if (bookingCount > 0) {
@@ -182,7 +183,7 @@ public class AdminService {
         // Lock the row before the status check: two concurrent admin refunds
         // must not both pass the ESCROWED check and credit the wallet twice.
         Payment payment = paymentRepository.findByIdWithLock(paymentId)
-                .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Payment not found"));
 
         if (payment.getStatus() != PaymentStatus.ESCROWED) {
             throw new IllegalArgumentException(
@@ -215,7 +216,7 @@ public class AdminService {
         // Pessimistic lock + status check under the lock: two concurrent admin
         // releases must pay the mentor once, not twice.
         Payment payment = paymentRepository.findByIdWithLock(paymentId)
-                .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Payment not found"));
 
         if (payment.getStatus() != PaymentStatus.ESCROWED) {
             throw new IllegalArgumentException(

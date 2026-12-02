@@ -65,7 +65,7 @@ public class UserController {
     @Transactional
     public ApiResponse<UserProfileResponse> me(@AuthenticationPrincipal User user) {
         User managedUser = userRepository.findById(user.getId())
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         userRepository.updateLastActiveAt(managedUser.getEmail(), OffsetDateTime.now());
         return new ApiResponse<>("Current user", UserProfileResponse.from(managedUser));
     }
@@ -91,7 +91,7 @@ public class UserController {
         log.debug("CACHE MISS: fetching mentor list from database (skill={}, page={})", skill, page);
         OffsetDateTime now = OffsetDateTime.now();
         String normalizedSkill = skill == null ? "" : skill.trim();
-        Pageable pageable = PageRequest.of(page, Math.min(size, 100));
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
 
         Page<User> mentorPage;
         if (normalizedSkill.isEmpty()) {
@@ -105,8 +105,13 @@ public class UserController {
                     .stream()
                     .filter(User::isApprovedMentor)
                     .toList();
-            int start = pageable.getPageNumber() * pageable.getPageSize();
-            int end = Math.min(start + pageable.getPageSize(), allMentors.size());
+            // long arithmetic: page * size overflows int for a large page and
+            // used to hand subList a negative index (a 500) on the skill-filter
+            // branch. Clamping the offset also keeps a page far past the end
+            // returning an empty page instead of throwing.
+            long offset = (long) pageable.getPageNumber() * pageable.getPageSize();
+            int start = (int) Math.min(offset, allMentors.size());
+            int end = (int) Math.min(offset + pageable.getPageSize(), allMentors.size());
             List<User> pageContent = start >= allMentors.size() ? List.of() : allMentors.subList(start, end);
             mentorPage = new PageImpl<>(pageContent, pageable, allMentors.size());
         }
@@ -228,7 +233,7 @@ public class UserController {
 
     @PutMapping("/me/wallet")
     public ApiResponse<UserProfileResponse> updateWallet(@AuthenticationPrincipal User user,
-            @RequestBody WalletUpdateRequest req) {
+            @Valid @RequestBody WalletUpdateRequest req) {
         profileCompletionGuard.requireProfileCompleted(user,
                 "Please complete your profile before connecting a wallet.");
         user.setWalletAddress(req.walletAddress());
@@ -341,7 +346,7 @@ public class UserController {
     @PutMapping("/me/role")
     public ApiResponse<UserProfileResponse> updateRole(
             @AuthenticationPrincipal User user,
-            @RequestBody RoleUpdateRequest req) {
+            @Valid @RequestBody RoleUpdateRequest req) {
         if (req.role() == null) {
             throw new IllegalArgumentException("Role is required");
         }
@@ -387,7 +392,7 @@ public class UserController {
             @AuthenticationPrincipal User user,
             @Valid @RequestBody ProfileCompletionRequest req) {
         User managedUser = userRepository.findById(user.getId())
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         if (managedUser.getRole() == UserRole.ADMIN) {
             throw new IllegalArgumentException("Admins do not use the profile completion flow.");

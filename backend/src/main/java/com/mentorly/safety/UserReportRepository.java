@@ -2,20 +2,40 @@ package com.mentorly.safety;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Spring Data repository for {@code UserReport} persistence.
  */
 public interface UserReportRepository extends JpaRepository<UserReport, Long> {
-    List<UserReport> findByReporterIdOrderByCreatedAtDesc(Long reporterId);
 
-    List<UserReport> findByStatusOrderByCreatedAtAsc(ReportStatus status);
+    /**
+     * Single report with its associations fetched: the admin DTOs read the
+     * reporter/reported/assignee after the repository transaction has closed.
+     */
+    @Override
+    @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
+    Optional<UserReport> findById(Long id);
+        @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
+List<UserReport> findByReporterIdOrderByCreatedAtDesc(Long reporterId);
+
+    /** Paged reporter history (bounded response). */
+        @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
+Page<UserReport> findByReporterIdOrderByCreatedAtDesc(Long reporterId, Pageable pageable);
+
+        @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
+List<UserReport> findByStatusOrderByCreatedAtAsc(ReportStatus status);
+
+    /** Paged moderation queue (bounded response). */
+        @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
+Page<UserReport> findByStatusOrderByCreatedAtAsc(ReportStatus status, Pageable pageable);
 
     /**
      * Live (non-soft-deleted) reports in a status, oldest first — used by the
@@ -23,10 +43,15 @@ public interface UserReportRepository extends JpaRepository<UserReport, Long> {
      */
     List<UserReport> findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(ReportStatus status);
 
+    /** Paged form used by the admin queue (bounded response). */
+        @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
+Page<UserReport> findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(ReportStatus status, Pageable pageable);
+
     /**
      * Reports matching a status and a target type (MENTOR, LEARNER, SESSION, SKILL),
      * oldest first — used by the admin moderation queue filter.
      */
+    @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
     List<UserReport> findByStatusAndTargetTypeIgnoreCaseOrderByCreatedAtAsc(ReportStatus status, String targetType);
 
     /**
@@ -47,6 +72,7 @@ public interface UserReportRepository extends JpaRepository<UserReport, Long> {
      * be a LEFT JOIN — an implicit inner join would silently drop reports whose
      * reported user is null even when no search term is applied.
      */
+    @EntityGraph(attributePaths = {"reporter", "reported", "assignedAdmin"})
     @Query("SELECT r FROM UserReport r LEFT JOIN r.reported rep WHERE r.deletedAt IS NULL "
             + "AND (:status IS NULL OR r.status = :status) "
             + "AND (:targetType IS NULL OR :targetType = '' OR UPPER(r.targetType) = UPPER(:targetType)) "

@@ -18,6 +18,20 @@ public class BookingLifecycleScheduler {
     @Value("${app.booking.completion-confirm-timeout-hours:24}")
     private long completionConfirmTimeoutHours;
 
+    /**
+     * Cancels PENDING booking requests whose session start has passed, so a
+     * learner is never left waiting on a session that cannot happen.
+     */
+    @Scheduled(fixedDelayString = "${app.booking.stale-pending-poll-ms:300000}")
+    public void cancelStalePendingBookings() {
+        schedulerLockService.runIfLeader("booking-stale-pending", () -> {
+            int cancelled = bookingLifecycleService.cancelStalePendingBookings();
+            if (cancelled > 0) {
+                log.info("stale_pending_bookings_cancelled count={}", cancelled);
+            }
+        });
+    }
+
     @Scheduled(fixedDelayString = "${app.booking.lifecycle.poll-ms:60000}")
     public void promoteConfirmedBookings() {
         // Leader lock: with multiple app instances (k8s replicas) only one pod

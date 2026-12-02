@@ -34,8 +34,10 @@ public class LearnerTaskController {
     @GetMapping
     public ApiResponse<List<LearnerTaskDtos.TaskDto>> list(
             @AuthenticationPrincipal User currentUser,
-            @RequestParam(defaultValue = "ALL") String filter) {
-        return new ApiResponse<>("Tasks fetched", taskService.listTasks(currentUser, filter));
+            @RequestParam(defaultValue = "ALL") String filter,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return new ApiResponse<>("Tasks fetched", taskService.listTasks(currentUser, filter, page, size));
     }
 
     /** Today's progress + consistency streak. */

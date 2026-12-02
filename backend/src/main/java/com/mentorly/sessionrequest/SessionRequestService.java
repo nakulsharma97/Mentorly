@@ -1,5 +1,6 @@
 package com.mentorly.sessionrequest;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
@@ -13,6 +14,9 @@ import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +30,9 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class SessionRequestService {
+
+    /** Size used by internal (non-HTTP) callers of the list helpers. */
+    private static final int DEFAULT_QUEUE_PAGE_SIZE = 100;
 
     private final SessionRequestRepository sessionRequestRepository;
     private final SessionRepository sessionRepository;
@@ -45,15 +52,17 @@ public class SessionRequestService {
             throw new IllegalArgumentException("Only learners can request sessions");
         }
 
+        // Self-requests are rejected before the lookup: the caller's own id is a
+        // validation mistake, not a missing mentor (which would be a 404).
+        if (learner.getId().equals(mentorId)) {
+            throw new IllegalArgumentException("You cannot request a session from yourself");
+        }
+
         User mentor = userRepository.findById(mentorId)
-                .orElseThrow(() -> new IllegalArgumentException("Mentor not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Mentor not found"));
 
         if (mentor.getRole() != UserRole.MENTOR) {
             throw new IllegalArgumentException("User is not a mentor");
-        }
-
-        if (learner.getId().equals(mentorId)) {
-            throw new IllegalArgumentException("You cannot request a session from yourself");
         }
 
         // Check for existing pending request
@@ -94,29 +103,32 @@ public class SessionRequestService {
      * List all pending session requests for a mentor, plus any requests the learner has replied to.
      */
     @Transactional(readOnly = true)
+    public Page<SessionRequest> listPendingForMentor(User mentor, Pageable pageable) {
+        return sessionRequestRepository.findMentorQueue(
+                mentor.getId(), SessionRequestStatus.PENDING, pageable);
+    }
+
+    /**
+     * First page of the mentor queue. Internal callers only; the HTTP endpoint
+     * always pages so a mentor with years of requests cannot force a full scan.
+     */
+    @Transactional(readOnly = true)
     public List<SessionRequest> listPendingForMentor(User mentor) {
-        List<SessionRequest> pending = sessionRequestRepository
-                .findByMentorIdAndStatusOrderByCreatedAtDesc(mentor.getId(), SessionRequestStatus.PENDING);
-        List<SessionRequest> replied = sessionRequestRepository
-                .findByMentorIdAndReplyMessageIsNotNull(mentor.getId());
-        // Merge: pending first, then replied (excluding duplicates that are already pending)
-        // Since pending requests can't have replies (the service prevents it), there should be no overlap
-        for (SessionRequest r : replied) {
-            if (pending.stream().noneMatch(p -> p.getId().equals(r.getId()))) {
-                pending.add(r);
-            }
-        }
-        // Sort by createdAt descending
-        pending.sort((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()));
-        return pending;
+        return listPendingForMentor(mentor, PageRequest.of(0, DEFAULT_QUEUE_PAGE_SIZE)).getContent();
     }
 
     /**
      * List all session requests for a learner (to track their requests).
      */
     @Transactional(readOnly = true)
+    public Page<SessionRequest> listForLearner(User learner, Pageable pageable) {
+        return sessionRequestRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId(), pageable);
+    }
+
+    /** First page of a learner's requests (internal callers only). */
+    @Transactional(readOnly = true)
     public List<SessionRequest> listForLearner(User learner) {
-        return sessionRequestRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId());
+        return listForLearner(learner, PageRequest.of(0, DEFAULT_QUEUE_PAGE_SIZE)).getContent();
     }
 
     /**
@@ -126,7 +138,7 @@ public class SessionRequestService {
     @Transactional
     public SessionRequest acceptRequest(User mentor, Long requestId, String message) {
         SessionRequest request = sessionRequestRepository.findByIdAndMentorId(requestId, mentor.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Session request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session request not found"));
 
         if (request.getStatus() != SessionRequestStatus.PENDING) {
             throw new IllegalArgumentException("Request is no longer pending");
@@ -168,7 +180,7 @@ public class SessionRequestService {
                                                   BigDecimal priceAmount,
                                                   String meetingLink) {
         SessionRequest request = sessionRequestRepository.findByIdAndMentorId(requestId, mentor.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Session request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session request not found"));
 
         if (request.getStatus() != SessionRequestStatus.ACCEPTED) {
             throw new IllegalArgumentException("Request must be accepted first before creating a session");
@@ -253,7 +265,7 @@ public class SessionRequestService {
     @Transactional
     public SessionRequest replyToRequest(User learner, Long requestId, String replyMessage) {
         SessionRequest request = sessionRequestRepository.findByIdAndLearnerId(requestId, learner.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Session request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session request not found"));
 
         if (request.getStatus() == SessionRequestStatus.PENDING) {
             throw new IllegalArgumentException(
@@ -286,7 +298,7 @@ public class SessionRequestService {
     @Transactional
     public SessionRequest cancelRequest(User learner, Long requestId) {
         SessionRequest request = sessionRequestRepository.findByIdAndLearnerId(requestId, learner.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Session request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session request not found"));
 
         if (request.getStatus() != SessionRequestStatus.PENDING) {
             throw new IllegalArgumentException("Only pending requests can be cancelled");
@@ -315,7 +327,7 @@ public class SessionRequestService {
     @Transactional
     public SessionRequest declineRequest(User mentor, Long requestId, String reason) {
         SessionRequest request = sessionRequestRepository.findByIdAndMentorId(requestId, mentor.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Session request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session request not found"));
 
         if (request.getStatus() != SessionRequestStatus.PENDING) {
             throw new IllegalArgumentException("Request is no longer pending");

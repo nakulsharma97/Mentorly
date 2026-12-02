@@ -120,9 +120,11 @@ class BookingDirectCompletionTest {
     void setUp() {
         mentor = createUser(uniqueEmail("mentor"), UserRole.MENTOR);
         learner = createUser(uniqueEmail("learner"), UserRole.LEARNER);
+        // Future start: booking/accepting an already-started session is rejected.
+        // The helper below moves it into the past once the booking is accepted.
         pastSession = createSession(mentor, new BigDecimal("100.00"),
-                OffsetDateTime.now().minusHours(3),
-                OffsetDateTime.now().minusHours(1));
+                OffsetDateTime.now().plusHours(2),
+                OffsetDateTime.now().plusHours(3));
     }
 
     // ── 1. POST /complete by the mentor alone ────────────────────────────────
@@ -246,6 +248,10 @@ class BookingDirectCompletionTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isOk());
+
+        pastSession.setStartTime(OffsetDateTime.now().minusHours(3));
+        pastSession.setEndTime(OffsetDateTime.now().minusHours(1));
+        sessionRepository.save(pastSession);
 
         mockMvc.perform(post("/api/v1/bookings/{id}/start", bookingId)
                         .with(csrf())

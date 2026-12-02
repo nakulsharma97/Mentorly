@@ -25,6 +25,8 @@ services:
     dockerContext: ./backend
     dockerfilePath: ./backend/Dockerfile
     healthCheckPath: /actuator/health
+    # Render's free-tier filesystem is ephemeral. Configure a persistent disk
+    # or object storage for /app/uploads before relying on uploaded files.
     envVars:
       # Render routes traffic to $PORT; the image defaults to 8080.
       - key: PORT
@@ -44,6 +46,9 @@ services:
       # nginx proxies every request, so proxy headers are trustworthy.
       - key: APP_TRUSTED_PROXY
         value: "true"
+      # Browser -> Render edge -> nginx -> API -> Render edge.
+      - key: APP_TRUSTED_PROXY_HOPS
+        value: "3"
       # Honour X-Forwarded-Host/Proto from the frontend proxy so OAuth2 and
       # other absolute redirects are built for the public frontend origin.
       - key: SERVER_FORWARD_HEADERS_STRATEGY
@@ -105,10 +110,10 @@ services:
         value: "false"
 
       # ── Payments ────────────────────────────────────────────────────────────
-      # prod turns fail-on-placeholder ON by default; without real Razorpay keys
-      # the app refuses to start, so allow placeholders for the first deploy.
+      # prod/staging turn fail-on-placeholder ON by default. Set false only for
+      # a throwaway first deploy; real gateway credentials are required thereafter.
       - key: APP_PAYMENT_RAZORPAY_FAIL_ON_PLACEHOLDER
-        value: "false"
+        value: "true"
       - key: APP_PAYMENT_RAZORPAY_KEY_ID
         sync: false
       - key: APP_PAYMENT_RAZORPAY_KEY_SECRET

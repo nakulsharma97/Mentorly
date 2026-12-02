@@ -2,6 +2,7 @@ package com.mentorly.admin;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.common.AuditLog;
@@ -624,7 +625,7 @@ public class AdminNotificationService {
 
     private NotificationBroadcast findActive(Long id) {
         return broadcastRepository.findActiveById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Broadcast not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Broadcast not found"));
     }
 
     private static String normalizeType(String type) {

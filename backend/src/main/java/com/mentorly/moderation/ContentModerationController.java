@@ -104,7 +104,7 @@ public class ContentModerationController {
     public ApiResponse<ModerationItemDto> assign(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
-            @RequestBody(required = false) AssignRequest request) {
+            @Valid @RequestBody(required = false) AssignRequest request) {
         ensureModerator(currentUser);
         Long moderatorId = request != null ? request.moderatorId() : null;
         return new ApiResponse<>("Item assigned",

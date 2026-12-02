@@ -6,6 +6,9 @@ import com.mentorly.meeting.google.GoogleCalendarMeetingProvider;
 import com.mentorly.meeting.provider.MeetingProviderException;
 import com.mentorly.session.dto.CreateLiveSessionRequest;
 import com.mentorly.session.dto.LiveSessionResponse;
+import com.mentorly.session.dto.SecureJoinSessionResponse;
+import com.mentorly.booking.Booking;
+import com.mentorly.payment.PaymentStatus;
 import com.mentorly.user.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +24,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -137,6 +141,98 @@ class LiveSessionServiceTest {
         service.cancelLiveSession(42L, mentor);
 
         assertThat(existing.getLiveSessionStatus()).isEqualTo(LiveSessionStatus.CANCELLED);
+    }
+
+    /* ── Join access (paid vs free) ──────────────────────────────────── */
+
+    @Test
+    void joinLinkIsProvidedToAPaidLearnerInsideTheWindow() {
+        SkillSession live = session();
+        live.setStartTime(OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(5));
+        live.setEndTime(OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(65));
+        live.setMeetingLink("https://meet.google.com/abc-defg-hij");
+        Booking booking = booking(PaymentStatus.ESCROWED, new BigDecimal("499.00"));
+        when(sessionRepository.findById(42L)).thenReturn(java.util.Optional.of(live));
+        when(bookingRepository.findBySessionIdAndLearnerIdAndApprovedByAdminTrue(42L, 9L))
+                .thenReturn(java.util.Optional.of(booking));
+
+        SecureJoinSessionResponse response = service.getSecureJoinLink(42L, 9L);
+
+        assertThat(response.isAllowed()).isTrue();
+        assertThat(response.getMeetingLink()).isEqualTo("https://meet.google.com/abc-defg-hij");
+    }
+
+    @Test
+    void joinLinkIsDeniedOutsideTheJoinWindow() {
+        SkillSession live = session();
+        live.setMeetingLink("https://meet.google.com/abc-defg-hij");
+        Booking booking = booking(PaymentStatus.ESCROWED, new BigDecimal("499.00"));
+        when(sessionRepository.findById(42L)).thenReturn(java.util.Optional.of(live));
+        when(bookingRepository.findBySessionIdAndLearnerIdAndApprovedByAdminTrue(42L, 9L))
+                .thenReturn(java.util.Optional.of(booking));
+
+        SecureJoinSessionResponse response = service.getSecureJoinLink(42L, 9L);
+
+        assertThat(response.isAllowed()).isFalse();
+        assertThat(response.isWithinJoinWindow()).isFalse();
+        assertThat(response.getMeetingLink()).isNull();
+    }
+
+    @Test
+    void joinLinkIsDeniedWhenThePaymentIsOnlyInitiated() {
+        SkillSession live = session();
+        live.setMeetingLink("https://meet.google.com/abc-defg-hij");
+        Booking booking = booking(PaymentStatus.INITIATED, new BigDecimal("499.00"));
+        when(sessionRepository.findById(42L)).thenReturn(java.util.Optional.of(live));
+        when(bookingRepository.findBySessionIdAndLearnerIdAndApprovedByAdminTrue(42L, 9L))
+                .thenReturn(java.util.Optional.of(booking));
+
+        assertThrows(com.mentorly.common.exception.UnauthorizedException.class,
+                () -> service.getSecureJoinLink(42L, 9L));
+    }
+
+    @Test
+    void joinLinkIsDeniedForLegacyNullPaymentStatus() {
+        SkillSession live = session();
+        live.setMeetingLink("https://meet.google.com/abc-defg-hij");
+        Booking booking = booking(null, new BigDecimal("499.00"));
+        when(sessionRepository.findById(42L)).thenReturn(java.util.Optional.of(live));
+        when(bookingRepository.findBySessionIdAndLearnerIdAndApprovedByAdminTrue(42L, 9L))
+                .thenReturn(java.util.Optional.of(booking));
+
+        assertThrows(com.mentorly.common.exception.UnauthorizedException.class,
+                () -> service.getSecureJoinLink(42L, 9L));
+    }
+
+    @Test
+    void joinLinkIsProvidedForAFreeBookingWithoutPayment() {
+        SkillSession live = session();
+        live.setPriceAmount(BigDecimal.ZERO);
+        live.setStartTime(OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(5));
+        live.setEndTime(OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(65));
+        live.setMeetingLink("https://meet.google.com/free-session");
+        Booking booking = booking(null, BigDecimal.ZERO);
+        when(sessionRepository.findById(42L)).thenReturn(java.util.Optional.of(live));
+        when(bookingRepository.findBySessionIdAndLearnerIdAndApprovedByAdminTrue(42L, 9L))
+                .thenReturn(java.util.Optional.of(booking));
+
+        SecureJoinSessionResponse response = service.getSecureJoinLink(42L, 9L);
+
+        assertThat(response.isAllowed()).isTrue();
+        assertThat(response.getMeetingLink()).isEqualTo("https://meet.google.com/free-session");
+    }
+
+    private Booking booking(com.mentorly.payment.PaymentStatus status, BigDecimal price) {
+        SkillSession owned = new SkillSession();
+        owned.setId(42L);
+        owned.setMentor(mentor);
+        owned.setPriceAmount(price);
+        Booking booking = new Booking();
+        booking.setId(1L);
+        booking.setSession(owned);
+        booking.setApprovedByAdmin(true);
+        booking.setPaymentStatus(status);
+        return booking;
     }
 
     /* ── Fixtures ────────────────────────────────────────────────────── */

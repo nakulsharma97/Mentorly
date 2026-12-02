@@ -22,7 +22,17 @@ import org.springframework.security.oauth2.client.registration.ClientRegistratio
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -82,8 +92,7 @@ class FileUploadControllerTest {
 
         mockMvc.perform(multipart("/api/v1/files/upload").file(svg))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.data.error")
-                        .value("File type not allowed. Supported types: images, documents, audio, and common web formats."));
+                .andExpect(jsonPath("$.data.error").value("File type not allowed"));
     }
 
     @Test
@@ -109,6 +118,57 @@ class FileUploadControllerTest {
 
         mockMvc.perform(multipart("/api/v1/files/upload").file(exe))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void upload_rejectsSvgContentTypeWithCharsetParameter() throws Exception {
+        // Parameters on the declared type must be stripped before the allowlist
+        // check, so "; charset=utf-8" cannot smuggle SVG past it.
+        MockMultipartFile svg = new MockMultipartFile(
+                "file",
+                "x.png",
+                "image/svg+xml; charset=utf-8",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".getBytes());
+
+        mockMvc.perform(multipart("/api/v1/files/upload").file(svg))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.error").value("File type not allowed"));
+    }
+
+    @Test
+    void upload_rejectsSvgBytesDeclaredAsPng() throws Exception {
+        // Spoofing a harmless content type is not enough: the bytes must match.
+        MockMultipartFile svg = new MockMultipartFile(
+                "file",
+                "x.png",
+                "image/png",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".getBytes());
+
+        mockMvc.perform(multipart("/api/v1/files/upload").file(svg))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.error")
+                        .value("Image content does not match declared type"));
+    }
+
+    @Test
+    void download_servesSandboxCspAndAttachmentDisposition(@TempDir Path tempDir) throws Exception {
+        StoredFile storedFile = new StoredFile();
+        storedFile.setId(9L);
+        storedFile.setOriginalName("notes.html");
+        storedFile.setContentType("text/html");
+        Path onDisk = tempDir.resolve("notes.html");
+        Files.writeString(onDisk, "<script>alert(1)</script>");
+
+        when(storedFileService.loadAuthorized(eq(9L), any())).thenReturn(storedFile);
+        when(storedFileService.resolvePath(storedFile)).thenReturn(onDisk);
+
+        mockMvc.perform(get("/api/v1/files/9/content"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Security-Policy",
+                        "sandbox; default-src 'none'"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Content-Disposition",
+                        containsString("attachment")));
     }
 
     @Test

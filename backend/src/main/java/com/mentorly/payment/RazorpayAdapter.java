@@ -63,8 +63,10 @@ public class RazorpayAdapter implements PaymentGateway {
                 || "rzp_test_xxxxxxxxxxxx".equals(keyId);
         boolean secretIsPlaceholder = keySecret == null || keySecret.isBlank()
                 || "rzp_test_secret".equals(keySecret);
+        boolean webhookIsPlaceholder = webhookSecret == null || webhookSecret.isBlank()
+                || "rzp_test_webhook_secret".equals(webhookSecret);
 
-        if (failOnPlaceholder && (idIsPlaceholder || secretIsPlaceholder)) {
+        if (failOnPlaceholder && (idIsPlaceholder || secretIsPlaceholder || webhookIsPlaceholder)) {
             throw new IllegalStateException(
                     "Razorpay keys are using default/test placeholder values. "
                             + "Set APP_PAYMENT_RAZORPAY_KEY_ID and APP_PAYMENT_RAZORPAY_KEY_SECRET "

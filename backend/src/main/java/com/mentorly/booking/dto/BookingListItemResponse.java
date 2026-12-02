@@ -49,7 +49,9 @@ public record BookingListItemResponse(
         String mentorDisputeReason,
         OffsetDateTime createdAt,
         SessionSummary session,
-        UserSummary learner) {
+        UserSummary learner,
+        /** Refund percentage applied by the cancellation that produced this response. */
+        Integer cancellationRefundPercent) {
 
     /**
      * Maps one booking for {@code viewer}. Role decides which contact details
@@ -70,8 +72,30 @@ public record BookingListItemResponse(
                 booking.getLearnerDisputeReason(),
                 booking.getMentorDisputeReason(),
                 booking.getCreatedAt(),
-                SessionSummary.from(booking.getSession()),
-                UserSummary.from(booking.getLearner(), includeLearnerContact));
+                SessionSummary.from(booking.getSession(), canSeeMeetingLink(booking, viewer)),
+                UserSummary.from(booking.getLearner(), includeLearnerContact),
+                booking.getCancellationRefundPercent());
+    }
+
+    /**
+     * The meeting link is entitlement-gated here too: an unpaid or cancelled
+     * booking must not hand the learner the paid session's link, while the
+     * session's mentor and admins always see it.
+     */
+    private static boolean canSeeMeetingLink(Booking booking, User viewer) {
+        if (viewer == null || viewer.getId() == null || booking.getSession() == null) {
+            return false;
+        }
+        if (viewer.getRole() == UserRole.ADMIN) {
+            return true;
+        }
+        SkillSession session = booking.getSession();
+        if (session.getMentor() != null && viewer.getId().equals(session.getMentor().getId())) {
+            return true;
+        }
+        return booking.getLearner() != null
+                && viewer.getId().equals(booking.getLearner().getId())
+                && booking.hasPaidAccess();
     }
 
     /** The session fields the booking screens render. */
@@ -87,6 +111,10 @@ public record BookingListItemResponse(
             UserSummary mentor) {
 
         public static SessionSummary from(SkillSession session) {
+            return from(session, true);
+        }
+
+        public static SessionSummary from(SkillSession session, boolean includeMeetingLink) {
             if (session == null) {
                 return null;
             }
@@ -97,7 +125,7 @@ public record BookingListItemResponse(
                     session.getStartTime(),
                     session.getEndTime(),
                     session.getPriceAmount(),
-                    session.getMeetingLink(),
+                    includeMeetingLink ? session.getMeetingLink() : null,
                     UserSummary.from(session.getMentor(), false));
         }
     }

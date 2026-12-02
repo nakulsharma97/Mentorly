@@ -2,6 +2,7 @@ package com.mentorly.session.dto;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Future;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -47,9 +48,11 @@ public class CreateLiveSessionRequest {
     private Integer maxParticipants;
 
     @Min(value = 0, message = "Cancellation window cannot be negative")
+    @Max(value = 720, message = "Cancellation window must be 720 hours or less")
     private Integer cancellationWindowHours;
 
     @Min(value = 0, message = "Reschedule window cannot be negative")
+    @Max(value = 720, message = "Reschedule window must be 720 hours or less")
     private Integer rescheduleWindowHours;
 
     // Google Meet auto-generation will happen automatically in the backend

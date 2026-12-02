@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.certification.CertificationService;
 import com.mentorly.notification.EmailNotificationService;
 import com.mentorly.notification.NotificationService;
@@ -125,7 +126,7 @@ class BookingLifecycleLockingTest {
     }
 
     private void assertLockedLoad(Executable call) {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, call);
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class, call);
         assertEquals("Booking not found", ex.getMessage());
         verify(bookingRepository).findByIdWithLock(BOOKING_ID);
         verify(bookingRepository, never()).findById(anyLong());

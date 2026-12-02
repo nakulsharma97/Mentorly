@@ -1,5 +1,7 @@
 package com.mentorly.review;
 
+import com.mentorly.review.ReviewDtos.LearnerReviewItemResponse;
+import com.mentorly.review.ReviewDtos.CreateLearnerReviewRequest;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
@@ -95,14 +97,14 @@ public class ReviewController {
     }
 
     @PostMapping("/learner")
-    public ApiResponse<LearnerReview> submitLearnerReview(
+    public ApiResponse<LearnerReviewItemResponse> submitLearnerReview(
             @AuthenticationPrincipal User mentor,
-            @RequestBody CreateReviewRequest req) {
-        // NOTE: req.mentorId() is used for learnerId in this endpoint — this is
-        // the existing API contract and is preserved as-is.
+            @RequestBody CreateLearnerReviewRequest req) {
+        // The reviewed learner is the booking's learner. The endpoint used to read
+        // a "learnerId" out of a field named mentorId, which silently reviewed the
+        // wrong account whenever a caller filled it in the obvious way.
         LearnerReview saved = reviewService.createLearnerReview(
-                mentor, req.bookingId(), req.mentorId(),
-                req.rating(), req.comment());
-        return new ApiResponse<>("Learner review submitted", saved);
+                mentor, req.bookingId(), req.rating(), req.comment());
+        return new ApiResponse<>("Learner review submitted", LearnerReviewItemResponse.from(saved));
     }
 }

@@ -32,6 +32,14 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     Optional<Payment> findByOrderId(String orderId);
 
+    Optional<Payment> findByGatewayOrderId(String gatewayOrderId);
+
+    @Query("SELECT p FROM Payment p WHERE p.status = com.mentorly.payment.PaymentStatus.INITIATED "
+            + "AND p.createdAt < :cutoff AND p.gatewayOrderId IS NOT NULL "
+            + "ORDER BY p.createdAt ASC")
+    List<Payment> findStuckInitiatedPayments(
+            @Param("cutoff") OffsetDateTime cutoff, Pageable pageable);
+
     /**
      * Load a payment with a pessimistic write lock so concurrent refund
      * attempts serialize on the row — prevents duplicate refunds.

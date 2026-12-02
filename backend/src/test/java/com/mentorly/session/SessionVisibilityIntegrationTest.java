@@ -136,7 +136,7 @@ class SessionVisibilityIntegrationTest {
         // It also disappears from the mentor's public profile listing.
         mockMvc.perform(get("/api/v1/sessions/mentor/" + mentor.getId()).with(user(learnerB)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[?(@.id == " + sessionId + ")]").doesNotExist());
+                .andExpect(jsonPath("$.data.content[?(@.id == " + sessionId + ")]").doesNotExist());
 
         // Learner B cannot book the same instance.
         mockMvc.perform(post("/api/v1/bookings")
@@ -158,17 +158,17 @@ class SessionVisibilityIntegrationTest {
         // Target learner sees it in their "For You" list.
         mockMvc.perform(get("/api/v1/sessions/private").with(user(learnerA)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[?(@.id == " + sessionId + ")]").exists());
+                .andExpect(jsonPath("$.data.content[?(@.id == " + sessionId + ")]").exists());
 
         // A different learner does NOT see it, and cannot fetch it by direct URL.
         mockMvc.perform(get("/api/v1/sessions/private").with(user(learnerB)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[?(@.id == " + sessionId + ")]").doesNotExist());
+                .andExpect(jsonPath("$.data.content[?(@.id == " + sessionId + ")]").doesNotExist());
         mockMvc.perform(get("/api/v1/sessions/" + sessionId).with(user(learnerB)))
                 .andExpect(status().isNotFound());
         mockMvc.perform(get("/api/v1/sessions/mentor/" + mentor.getId()).with(user(learnerB)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[?(@.id == " + sessionId + ")]").doesNotExist());
+                .andExpect(jsonPath("$.data.content[?(@.id == " + sessionId + ")]").doesNotExist());
 
         // Non-target booking attempt is rejected by the backend.
         mockMvc.perform(post("/api/v1/bookings")
@@ -217,9 +217,11 @@ class SessionVisibilityIntegrationTest {
 
     @Test
     void completedSession_cannotBeBookedByAnotherLearner() throws Exception {
+        // Starts in the future so it can be booked and accepted; the tests below
+        // move it into the past (an already-started session is not bookable).
         SkillSession past = createSession(mentor, "Past Java Session", SessionType.PUBLIC,
                 null, new BigDecimal("0.00"),
-                OffsetDateTime.now().minusDays(1), OffsetDateTime.now().minusDays(1).plusHours(1));
+                OffsetDateTime.now().plusHours(1), OffsetDateTime.now().plusHours(2));
 
         // Learner A books, mentor accepts (free → no escrow), session completes.
         String bookingId = bookSession(learnerA, past.getId());
@@ -228,6 +230,10 @@ class SessionVisibilityIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isOk());
+
+        past.setStartTime(OffsetDateTime.now().minusDays(1));
+        past.setEndTime(OffsetDateTime.now().minusDays(1).plusHours(1));
+        sessionRepository.save(past);
         mockMvc.perform(post("/api/v1/bookings/" + bookingId + "/start").with(user(mentor)).with(csrf()))
                 .andExpect(status().isOk());
 
@@ -294,7 +300,7 @@ class SessionVisibilityIntegrationTest {
         OffsetDateTime end = start.plusHours(1);
         String body = objectMapper.writeValueAsString(new CreateSessionRequest(
                 title, "Description", sessionType, targetLearnerId == null ? null : Long.valueOf(targetLearnerId),
-                start, end, new BigDecimal(price), null, 24, 12, 1, false));
+                start, end, new BigDecimal(price), null, 24, 12, 1, false, null));
 
         MvcResult result = mockMvc.perform(post("/api/v1/sessions")
                         .with(user(mentor)).with(csrf())

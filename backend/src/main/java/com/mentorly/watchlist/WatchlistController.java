@@ -1,5 +1,6 @@
 package com.mentorly.watchlist;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
@@ -38,9 +39,11 @@ public final class WatchlistController {
     /** Returns all mentors saved by the authenticated learner. */
     @GetMapping("/mentors")
     public ApiResponse<List<SavedMentorDto>> listSavedMentors(
-            @AuthenticationPrincipal final User learner) {
+            @AuthenticationPrincipal final User learner,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         return new ApiResponse<>("Saved mentors fetched",
-                favoriteMentorService.listFavorites(learner));
+                favoriteMentorService.listFavorites(learner, page, size));
     }
 
     /** Adds a mentor to the authenticated learner's saved list. */
@@ -61,17 +64,19 @@ public final class WatchlistController {
 
     /** Returns all skills tracked by the authenticated learner. */
     @GetMapping("/skills")
-    public ApiResponse<Page<SkillWatchlist>> listSkills(
+    public ApiResponse<Page<SkillWatchlistDto>> listSkills(
             @AuthenticationPrincipal final User learner,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return new ApiResponse<>("Skill watchlist fetched",
-                skillWatchlistRepository.findByLearnerId(learner.getId(), PageRequest.of(page, Math.min(size, 50))));
+                skillWatchlistRepository.findByLearnerId(learner.getId(),
+                                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50)))
+                        .map(SkillWatchlistDto::from));
     }
 
     /** Adds a skill to the authenticated learner's watchlist. */
     @PostMapping("/skills")
-    public ApiResponse<SkillWatchlist> saveSkill(@AuthenticationPrincipal final User learner,
+    public ApiResponse<SkillWatchlistDto> saveSkill(@AuthenticationPrincipal final User learner,
             @RequestBody final SkillWatchRequest req) {
         final String normalized = req.skillName() == null ? "" : req.skillName().trim();
         if (normalized.isEmpty()) {
@@ -86,7 +91,7 @@ public final class WatchlistController {
         skillWatchlist.setLearner(learner);
         skillWatchlist.setSkillName(normalized);
         return new ApiResponse<>("Skill added to watchlist",
-                skillWatchlistRepository.save(skillWatchlist));
+                SkillWatchlistDto.from(skillWatchlistRepository.save(skillWatchlist)));
     }
 
     /** Removes a skill from the authenticated learner's watchlist. */
@@ -95,7 +100,7 @@ public final class WatchlistController {
             @PathVariable final String skillName) {
         final SkillWatchlist item = skillWatchlistRepository
                 .findByLearnerIdAndSkillNameIgnoreCase(learner.getId(), skillName)
-                .orElseThrow(() -> new IllegalArgumentException("Skill not found in watchlist"));
+                .orElseThrow(() -> new ResourceNotFoundException("Skill not found in watchlist"));
         skillWatchlistRepository.delete(item);
         return new ApiResponse<>("Skill removed from watchlist", true);
     }

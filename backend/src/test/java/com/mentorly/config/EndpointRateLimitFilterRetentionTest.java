@@ -81,6 +81,17 @@ class EndpointRateLimitFilterRetentionTest {
         assertEquals(429, status, "the 61st search request in the same minute must be rejected");
     }
 
+    @Test
+    void refreshTrafficUsesItsOwnBucket() throws Exception {
+        hit("10.4.4.4", "/api/v1/auth/login");
+        hit("10.4.4.4", "/api/v1/auth/refresh");
+
+        // Bucket name + IP is the key: sharing the "auth" bucket would leave a
+        // single window here, so refresh calls would eat the strict login quota.
+        assertEquals(2, filter.trackedWindows(),
+                "login and refresh must be counted in separate buckets");
+    }
+
     private int hit(String ip, String path) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", path);
         request.setRemoteAddr(ip);

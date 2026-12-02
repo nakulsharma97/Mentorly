@@ -338,7 +338,7 @@ public class RazorpayRouteService {
         }
 
         try {
-            long amountPaise = amount.movePointRight(2).longValueExact();
+            long amountPaise = com.mentorly.common.Money.toMinorUnits(amount);
 
             // Direct Transfer to Linked Account — uses the current Razorpay Route API.
             // Reference: https://razorpay.com/docs/api/payments/route/create-transfer/

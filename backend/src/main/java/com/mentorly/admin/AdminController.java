@@ -1,5 +1,6 @@
 package com.mentorly.admin;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.AdminUtils;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.AuditLog;
@@ -32,6 +33,8 @@ import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
 import com.mentorly.booking.CompletionReviewStatus;
 import com.mentorly.booking.ConfirmationStatus;
+import com.mentorly.booking.dto.BookingListItemResponse;
+import com.mentorly.payment.dto.PaymentResponse;
 import com.mentorly.chat.ChatMessage;
 import com.mentorly.chat.ChatMessageRepository;
 import com.mentorly.messaging.DirectConversation;
@@ -44,6 +47,7 @@ import com.mentorly.payment.PaymentService;
 import com.mentorly.session.SkillSession;
 import com.mentorly.session.SessionRepository;
 import com.mentorly.session.SessionStatus;
+import com.mentorly.session.dto.SessionResponse;
 import com.mentorly.notification.NotificationService;
 import com.mentorly.notification.NotificationBroadcast;
 import com.mentorly.notification.EmailNotificationService;
@@ -97,6 +101,9 @@ import org.springframework.transaction.annotation.Transactional;
 @RequestMapping("/api/v1/admin")
 @RequiredArgsConstructor
 public class AdminController {
+
+    /** Upper bound for admin list endpoints that accept a page size. */
+    private static final int MAX_ADMIN_PAGE_SIZE = 100;
 
     /** Logger instance. */
     private static final Logger LOG = LoggerFactory.getLogger(AdminController.class);
@@ -236,13 +243,13 @@ public class AdminController {
     public ApiResponse<AdminReportDto> assignReport(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
-            @RequestBody(required = false) ReportAssignRequest request) {
+            @Valid @RequestBody(required = false) ReportAssignRequest request) {
         ensureAdmin(currentUser);
 
         UserReport report = findActiveReport(id);
         Long adminId = request != null && request.adminId() != null ? request.adminId() : currentUser.getId();
         User admin = userRepository.findById(adminId)
-                .orElseThrow(() -> new IllegalArgumentException("Admin not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Admin not found"));
         if (admin.getRole() != UserRole.ADMIN) {
             throw new IllegalArgumentException("Can only assign reports to admins");
         }
@@ -394,7 +401,7 @@ public class AdminController {
     }
 
     @PatchMapping("/reports/{id}")
-    public ApiResponse<UserReport> updateReport(
+    public ApiResponse<com.mentorly.safety.dto.UserReportDto> updateReport(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody ReportDecisionRequest request) {
@@ -403,7 +410,8 @@ public class AdminController {
         UserReport report = findActiveReport(id);
         report.setStatus(request.status());
         report.setUpdatedAt(OffsetDateTime.now());
-        return new ApiResponse<>("Report updated", reportRepository.save(report));
+        return new ApiResponse<>("Report updated",
+                com.mentorly.safety.dto.UserReportDto.fromAdmin(reportRepository.save(report)));
     }
 
     /**
@@ -414,14 +422,14 @@ public class AdminController {
      */
     @PatchMapping("/reports/{id}/decision")
     @Transactional
-    public ApiResponse<UserReport> decideReport(
+    public ApiResponse<com.mentorly.safety.dto.UserReportDto> decideReport(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody ReportDecisionRequest request) {
         ensureAdmin(currentUser);
 
         UserReport report = reportRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Report not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
         if (request.status() == null) {
             throw new IllegalArgumentException("A decision (RESOLVED or REJECTED) is required");
         }
@@ -476,16 +484,22 @@ public class AdminController {
             // Notification failure must never fail the moderation action.
         }
 
-        return new ApiResponse<>("Report decision applied", saved);
+        return new ApiResponse<>("Report decision applied",
+                com.mentorly.safety.dto.UserReportDto.fromAdmin(saved));
     }
 
     @GetMapping("/mentor-verifications")
     public ApiResponse<List<MentorVerificationDto>> mentorVerifications(
             @AuthenticationPrincipal User currentUser,
-            @RequestParam(defaultValue = "PENDING") MentorVerificationRequestStatus status) {
+            @RequestParam(defaultValue = "PENDING") MentorVerificationRequestStatus status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         ensureAdmin(currentUser);
+        // Bounded page: the pending queue grows without limit.
+        Pageable verificationPage = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_ADMIN_PAGE_SIZE));
         List<MentorVerificationDto> dtos = mentorVerificationRepository
-                .findByStatusOrderByCreatedAtAsc(status)
+                .findByStatusOrderByCreatedAtAsc(status, verificationPage)
                 .stream()
                 .map(request -> MentorVerificationDto.from(request, certificationsFor(request.getMentor()),
                         projectsFor(request.getMentor())))
@@ -523,11 +537,11 @@ public class AdminController {
     public ApiResponse<UserStatusDto> setUserEnabled(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
-            @RequestBody UserEnabledRequest request) {
+            @Valid @RequestBody UserEnabledRequest request) {
         ensureAdmin(currentUser);
 
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         boolean enabling = Boolean.TRUE.equals(request.enabled());
 
         if (currentUser.getId().equals(id)) {
@@ -555,12 +569,13 @@ public class AdminController {
     }
 
     @PostMapping("/users/{id}/wallet-ledger")
-    public ApiResponse<WalletLedgerEntry> createWalletLedgerEntry(
+    public ApiResponse<com.mentorly.wallet.dto.WalletLedgerEntryDto> createWalletLedgerEntry(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @RequestBody WalletService.WalletEntryRequest request) {
         ensureAdmin(currentUser);
-        return new ApiResponse<>("Wallet ledger entry created", walletService.addEntryForUser(id, request));
+        return new ApiResponse<>("Wallet ledger entry created",
+                com.mentorly.wallet.dto.WalletLedgerEntryDto.from(walletService.addEntryForUser(id, request)));
     }
 
     // ════════════════════════════════════════════════
@@ -580,7 +595,7 @@ public class AdminController {
         }
 
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         // Already soft-deleted (e.g. a retried request): report success, not an error.
         if (user.getDeletedAt() != null) {
@@ -612,14 +627,14 @@ public class AdminController {
     // ════════════════════════════════════════════════
 
     @PatchMapping("/users/{id}/admin-sub-role")
-    public ApiResponse<User> updateAdminSubRole(
+    public ApiResponse<AdminUserSummary> updateAdminSubRole(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody AdminSubRoleRequest request) {
         ensureAdmin(currentUser);
 
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         if (user.getRole() != UserRole.ADMIN) {
             throw new IllegalArgumentException("Can only set sub-role for admin users");
@@ -629,7 +644,7 @@ public class AdminController {
         User saved = userRepository.save(user);
         saveAuditLog(currentUser, "UPDATE_ADMIN_SUB_ROLE", "User", id,
                 "Set admin sub-role to " + request.adminSubRole());
-        return new ApiResponse<>("Admin sub-role updated", saved);
+        return new ApiResponse<>("Admin sub-role updated", AdminUserSummary.from(saved));
     }
 
     // ════════════════════════════════════════════════
@@ -689,7 +704,9 @@ public class AdminController {
     public ApiResponse<List<AdminConversationDto>> listConversations(
             @AuthenticationPrincipal User currentUser,
             @RequestParam(required = false) String type,
-            @RequestParam(required = false) String q) {
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         ensureAdmin(currentUser);
 
         List<AdminConversationDto> all = new ArrayList<>();
@@ -820,17 +837,32 @@ public class AdminController {
                     .collect(Collectors.toList());
         }
 
-        return new ApiResponse<>("Conversations fetched", all);
+        // The merged booking+direct list is sorted in memory, so the page is a
+        // slice of it — the response is bounded even though the merge is not a
+        // single SQL query (each side is itself capped at 500 rows above).
+        int pageSize = Math.min(Math.max(size, 1), MAX_ADMIN_PAGE_SIZE);
+        // long arithmetic: page * pageSize overflows int for a large page, and a
+        // negative index makes subList throw instead of returning an empty page.
+        int fromIndex = (int) Math.min((long) Math.max(page, 0) * pageSize, all.size());
+        int toIndex = Math.min(fromIndex + pageSize, all.size());
+        return new ApiResponse<>("Conversations fetched", all.subList(fromIndex, toIndex));
     }
 
     @GetMapping("/conversations/booking/{bookingId}/messages")
     @Transactional(readOnly = true)
     public ApiResponse<List<AdminMessageDto>> getBookingConversationMessages(
             @AuthenticationPrincipal User currentUser,
-            @PathVariable Long bookingId) {
+            @PathVariable Long bookingId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         ensureAdmin(currentUser);
 
-        List<ChatMessage> messages = chatMessageRepository.findByBookingIdOrderByCreatedAtAsc(bookingId);
+        // Bounded: newest page of the conversation, returned chronologically.
+        Pageable messagePage = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_ADMIN_PAGE_SIZE));
+        List<ChatMessage> messages = new ArrayList<>(
+                chatMessageRepository.findByBookingIdOrderByCreatedAtDesc(bookingId, messagePage));
+        java.util.Collections.reverse(messages);
         List<AdminMessageDto> dtos = messages.stream()
                 .map(m -> new AdminMessageDto(m.getId(), "booking", bookingId,
                         m.getSender().getId(), m.getSender().getFullName(),
@@ -845,10 +877,17 @@ public class AdminController {
     @Transactional(readOnly = true)
     public ApiResponse<List<AdminMessageDto>> getDirectConversationMessages(
             @AuthenticationPrincipal User currentUser,
-            @PathVariable Long conversationId) {
+            @PathVariable Long conversationId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         ensureAdmin(currentUser);
 
-        List<DirectMessage> messages = directMessageRepository.findByConversationIdOrderByCreatedAtAsc(conversationId);
+        // Bounded: newest page of the conversation, returned chronologically.
+        Pageable messagePage = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_ADMIN_PAGE_SIZE));
+        List<DirectMessage> messages = new ArrayList<>(
+                directMessageRepository.findByConversationIdOrderByCreatedAtDesc(conversationId, messagePage));
+        java.util.Collections.reverse(messages);
         List<AdminMessageDto> dtos = messages.stream()
                 .map(m -> new AdminMessageDto(m.getId(), "direct", conversationId,
                         m.getSender().getId(), m.getSender().getFullName(),
@@ -876,7 +915,7 @@ public class AdminController {
         ensureAdmin(currentUser);
 
         Booking booking = bookingRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
         SkillSession session = booking.getSession();
 
         // Fetch chat messages during the session window (±30 min around the session)
@@ -950,14 +989,14 @@ public class AdminController {
      */
     @PostMapping("/bookings/{id}/resolve-completion")
     @Transactional
-    public ApiResponse<Booking> resolveCompletion(
+    public ApiResponse<BookingListItemResponse> resolveCompletion(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody ResolveCompletionRequest request) {
         ensureAdmin(currentUser);
 
         Booking booking = bookingRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
 
         if (booking.getCompletionReviewStatus() != CompletionReviewStatus.DISPUTED
                 && booking.getCompletionReviewStatus() != CompletionReviewStatus.REVIEW_REQUIRED) {
@@ -1039,7 +1078,8 @@ public class AdminController {
             }
         }
 
-        return new ApiResponse<>("Session completion resolved", booking);
+        return new ApiResponse<>("Session completion resolved",
+                BookingListItemResponse.from(booking, currentUser));
     }
 
     // ════════════════════════════════════════════════
@@ -1124,27 +1164,27 @@ public class AdminController {
     }
 
     @PostMapping("/payments/{paymentId}/refund")
-    public ApiResponse<Payment> refundPayment(
+    public ApiResponse<PaymentResponse> refundPayment(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long paymentId,
-            @RequestBody(required = false) AdminRefundRequest request) {
+            @Valid @RequestBody(required = false) AdminRefundRequest request) {
         ensureAdmin(currentUser);
 
         String reason = request != null && request.reason() != null && !request.reason().isBlank()
                 ? request.reason() : "Admin-initiated refund";
 
         Payment saved = adminService.refundPayment(currentUser, paymentId, reason);
-        return new ApiResponse<>("Payment refunded by admin", saved);
+        return new ApiResponse<>("Payment refunded by admin", PaymentResponse.from(saved));
     }
 
     @PostMapping("/payments/{paymentId}/release")
-    public ApiResponse<Payment> releasePayment(
+    public ApiResponse<PaymentResponse> releasePayment(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long paymentId) {
         ensureAdmin(currentUser);
 
         Payment saved = adminService.releasePayment(currentUser, paymentId);
-        return new ApiResponse<>("Payment released to mentor", saved);
+        return new ApiResponse<>("Payment released to mentor", PaymentResponse.from(saved));
     }
 
     // ════════════════════════════════════════════════
@@ -1176,7 +1216,7 @@ public class AdminController {
     }
 
     @PatchMapping("/users/{id}/role")
-    public ApiResponse<User> updateUserRole(
+    public ApiResponse<AdminUserSummary> updateUserRole(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody AdminRoleUpdateRequest request) {
@@ -1187,7 +1227,7 @@ public class AdminController {
         }
 
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         UserRole previousRole = user.getRole();
         user.setRole(request.role());
         if (request.role() != UserRole.MENTOR) {
@@ -1196,7 +1236,7 @@ public class AdminController {
         User saved = userRepository.save(user);
         saveAuditLog(currentUser, "UPDATE_USER_ROLE", "User", id,
                 "Changed role from " + previousRole + " to " + request.role());
-        return new ApiResponse<>("User role updated", saved);
+        return new ApiResponse<>("User role updated", AdminUserSummary.from(saved));
     }
 
     @GetMapping("/users/{id}/wallet")
@@ -1206,13 +1246,14 @@ public class AdminController {
         ensureAdmin(currentUser);
 
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         List<WalletLedgerEntry> history = walletService.history(user);
         WalletService.WalletBalance balance = walletService.balance(user);
 
         return new ApiResponse<>("Wallet fetched",
                 new AdminUserWalletDto(user.getId(), user.getFullName(),
-                        user.getDisplayUsername(), balance.balance(), balance.currency(), history));
+                        user.getDisplayUsername(), balance.balance(), balance.currency(),
+                        history.stream().map(com.mentorly.wallet.dto.WalletLedgerEntryDto::from).toList()));
     }
 
     // ════════════════════════════════════════════════
@@ -1269,14 +1310,14 @@ public class AdminController {
     }
 
     @PatchMapping("/sessions/{id}/status")
-    public ApiResponse<SkillSession> updateSessionStatus(
+    public ApiResponse<SessionResponse> updateSessionStatus(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody AdminSessionStatusRequest request) {
         ensureAdmin(currentUser);
 
         SkillSession session = sessionRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
         session.setStatus(request.status());
         if (request.status() == SessionStatus.CANCELLED) {
             session.setMeetingLink(null);
@@ -1284,7 +1325,8 @@ public class AdminController {
         SkillSession saved = sessionRepository.save(session);
         saveAuditLog(currentUser, "UPDATE_SESSION_STATUS", "Session", id,
                 "Changed status to " + request.status());
-        return new ApiResponse<>("Session status updated", saved);
+        // Admins are entitled to the meeting link.
+        return new ApiResponse<>("Session status updated", SessionResponse.from(saved, true));
     }
 
     @DeleteMapping("/sessions/{id}")
@@ -1577,7 +1619,7 @@ public class AdminController {
             @PathVariable Long id) {
         ensureAdmin(currentUser);
         AuditLog log = auditLogRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Audit log entry not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Audit log entry not found"));
         return new ApiResponse<>("Audit entry fetched", toAuditLogDto(log));
     }
 
@@ -1733,31 +1775,39 @@ public class AdminController {
     // ════════════════════════════════════════════════
 
     @GetMapping("/flagged-content")
-    public ApiResponse<List<UserReport>> getFlaggedContent(
+    public ApiResponse<Page<com.mentorly.safety.dto.UserReportDto>> getFlaggedContent(
             @AuthenticationPrincipal User currentUser,
-            @RequestParam(defaultValue = "OPEN") ReportStatus status) {
+            @RequestParam(defaultValue = "OPEN") ReportStatus status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
         ensureAdmin(currentUser);
         // Exclude soft-deleted (spam) reports so they never resurface in the queue.
+        // Paged: the moderation queue grows without bound and used to be returned
+        // in full on every poll.
+        Pageable pageable = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_ADMIN_PAGE_SIZE));
         return new ApiResponse<>("Flagged content fetched",
-                reportRepository.findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(status));
+                reportRepository.findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(status, pageable)
+                        .map(com.mentorly.safety.dto.UserReportDto::fromAdmin));
     }
 
     @PatchMapping("/flagged-content/{id}")
-    public ApiResponse<UserReport> moderateContent(
+    public ApiResponse<com.mentorly.safety.dto.UserReportDto> moderateContent(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody AdminModerationRequest request) {
         ensureAdmin(currentUser);
 
         UserReport report = reportRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Report not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
         report.setStatus(request.status());
         report.setUpdatedAt(OffsetDateTime.now());
         UserReport saved = reportRepository.save(report);
 
         saveAuditLog(currentUser, "MODERATE_CONTENT", "Report", id,
                 "Set status to " + request.status() + ". Note: " + (request.note() == null ? "" : request.note()));
-        return new ApiResponse<>("Content moderated", saved);
+        return new ApiResponse<>("Content moderated",
+                com.mentorly.safety.dto.UserReportDto.fromAdmin(saved));
     }
 
     // ════════════════════════════════════════════════
@@ -1877,7 +1927,7 @@ public class AdminController {
     @PostMapping("/settings/reset-section")
     public ApiResponse<Map<String, Object>> resetSettingsSection(
             @AuthenticationPrincipal User currentUser,
-            @RequestBody(required = false) AdminSettingsResetRequest request) {
+            @Valid @RequestBody(required = false) AdminSettingsResetRequest request) {
         ensureAdmin(currentUser);
         if (request == null || request.category() == null || request.category().isBlank()) {
             throw new IllegalArgumentException("A category is required");
@@ -2043,12 +2093,16 @@ public class AdminController {
         }
         List<MonthlyBucket> signupTrend = buildMonthlyCountBucketsFromMap(monthList, signupMonthMap);
 
-        Map<Integer, Double> revenueMonthMap = new HashMap<>();
+        // Money is accumulated as BigDecimal: converting the SQL sum to double and
+        // adding the buckets drifts by cents, and this figure drives platform fees.
+        Map<Integer, java.math.BigDecimal> revenueMonthMap = new HashMap<>();
         for (Object[] row : revenuePerMonth) {
-            revenueMonthMap.put(((Number) row[0]).intValue(), ((Number) row[1]).doubleValue());
+            revenueMonthMap.put(((Number) row[0]).intValue(),
+                    row[1] == null ? java.math.BigDecimal.ZERO : new java.math.BigDecimal(row[1].toString()));
         }
         List<MonthlyBucket> revenueTrend = buildMonthlySumBucketsFromMap(monthList, revenueMonthMap);
-        double totalReleasedAmount = revenueMonthMap.values().stream().mapToDouble(Double::doubleValue).sum();
+        java.math.BigDecimal totalReleasedAmount = revenueMonthMap.values().stream()
+                .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
 
         Map<Integer, Long> sessionMonthMap = new HashMap<>();
         for (Object[] row : completedBookingsPerMonth) {
@@ -2123,7 +2177,9 @@ public class AdminController {
                 })
                 .collect(Collectors.toList());
 
-        double platformFees = Math.round(totalReleasedAmount * 0.10 * 100.0) / 100.0;
+        java.math.BigDecimal platformFees = totalReleasedAmount
+                .multiply(new java.math.BigDecimal("0.10"))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
         // Window-scoped revenue (released payments within the selected range) —
         // makes the date filter actually affect the revenue KPI.
         BigDecimal windowRevenueRaw = paymentRepository
@@ -2221,7 +2277,8 @@ public class AdminController {
                 topSkills, topMentors, topLearners, recentActivity, platformHealth,
                 new AdminHealthMetrics(totalUsers, totalMentors, totalLearners, totalSessions,
                         totalBookings, completedSessionCount, completionRate, activeUsers7d,
-                        mentorRatio, joinedToday, joinedThisWeek, platformFees, totalReleasedAmount,
+                        mentorRatio, joinedToday, joinedThisWeek, platformFees.doubleValue(),
+                        totalReleasedAmount.doubleValue(),
                         verifiedMentors, pendingVerifications, totalSkills, cancelledSessions,
                         pendingRequests, activeConversations, openReports, flaggedContent,
                         totalPayments, monthlyRevenue));
@@ -2402,13 +2459,15 @@ public class AdminController {
         ensureAdmin(currentUser);
         int page = Math.max(0, pageable.getPageNumber());
         int size = Math.min(Math.max(1, pageable.getPageSize()), 200);
-        int limit = (page + 1) * size;
+        // long arithmetic: page * size overflows int for a large page, which
+        // used to turn the slice below into a negative-index subList.
+        int limit = (int) Math.min(((long) page + 1) * size, Integer.MAX_VALUE);
         List<LogBufferService.LogEntry> filtered = systemHealthService.recentLogs(level, q, limit);
         // True filtered total (not capped by the fetch limit) so the pager shows
         // every page of matching logs.
         long totalElements = systemHealthService.countLogs(level, q);
 
-        int from = Math.min(page * size, filtered.size());
+        int from = (int) Math.min((long) page * size, filtered.size());
         int to = Math.min(from + size, filtered.size());
         List<LogBufferService.LogEntry> slice = filtered.subList(from, to);
         return new ApiResponse<>("Logs fetched",
@@ -2427,7 +2486,7 @@ public class AdminController {
         ensureAdmin(currentUser);
 
         SkillSession session = sessionRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
 
         List<Booking> bookings = bookingRepository.findBySessionId(id);
 
@@ -2654,9 +2713,9 @@ public class AdminController {
     /** Loads a report that exists and is not soft-deleted. */
     private UserReport findActiveReport(Long id) {
         UserReport report = reportRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Report not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
         if (report.getDeletedAt() != null) {
-            throw new IllegalArgumentException("Report not found");
+            throw new ResourceNotFoundException("Report not found");
         }
         return report;
     }
@@ -2719,11 +2778,13 @@ public class AdminController {
     }
 
     private List<MonthlyBucket> buildMonthlySumBucketsFromMap(
-            List<OffsetDateTime> months, Map<Integer, Double> monthMap) {
+            List<OffsetDateTime> months, Map<Integer, java.math.BigDecimal> monthMap) {
         return months.stream().map(m -> {
             int key = m.getYear() * 100 + m.getMonthValue();
             return new MonthlyBucket(m.format(java.time.format.DateTimeFormatter.ofPattern("MMM")),
-                    Math.round(monthMap.getOrDefault(key, 0.0) * 100.0) / 100.0);
+                    monthMap.getOrDefault(key, java.math.BigDecimal.ZERO)
+                            .setScale(2, java.math.RoundingMode.HALF_UP)
+                            .doubleValue());
         }).collect(Collectors.toList());
     }
 
@@ -2925,7 +2986,21 @@ public class AdminController {
  * Immutable data carrier for admin user wallet.
  */
     public record AdminUserWalletDto(Long userId, String userName, String username, BigDecimal balance,
-            String currency, List<WalletLedgerEntry> history) { }
+            String currency, List<com.mentorly.wallet.dto.WalletLedgerEntryDto> history) { }
+
+    /**
+     * Safe projection of a user for admin responses. The raw {@code User} entity
+     * carries password/reset/verification columns that must never be serialized.
+     */
+    public record AdminUserSummary(Long id, String email, String fullName, String username,
+            UserRole role, com.mentorly.user.AdminSubRole adminSubRole, boolean enabled,
+            OffsetDateTime createdAt) {
+        public static AdminUserSummary from(User user) {
+            return new AdminUserSummary(user.getId(), user.getEmail(), user.getFullName(),
+                    user.getDisplayUsername(), user.getRole(), user.getAdminSubRole(),
+                    user.isEnabled(), user.getCreatedAt());
+        }
+    }
 
     // Session DTOs
 /**

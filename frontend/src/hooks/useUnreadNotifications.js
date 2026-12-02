@@ -65,24 +65,35 @@ function stopPolling() {
 }
 
 /**
- * @param {{ onChange?: (count: number) => void }} [opts]
+ * @param {{ onChange?: (count: number) => void, enabled?: boolean }} [opts]
+ *   `enabled: false` unsubscribes entirely — no initial fetch and no polling.
+ *   useAuth passes its signed-in state, because the hook is mounted in the app
+ *   shell even for anonymous visitors; without the gate every visitor polled
+ *   /unread-count every 15s, got a 401, ran the refresh flow and had it fail.
  * @returns {{ unreadCount: number, refresh: () => Promise<number> }}
  */
-export default function useUnreadNotifications({ onChange } = {}) {
+export default function useUnreadNotifications({ onChange, enabled = true } = {}) {
   const [count, setCount] = useState(sharedCount);
   const mountedRef = useRef(true);
+  // Read the handler from a ref: callers pass an inline arrow, and making it a
+  // dependency re-ran this effect on every render — which dropped the shared
+  // poller to zero subscribers and restarted it, resetting the 30s interval.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 
-  // Register as subscriber
+  // Register as subscriber (only while enabled — see the JSDoc above)
   useEffect(() => {
+    if (!enabled) return undefined;
+
     subscriberCount++;
     const cb = (newCount) => {
       if (mountedRef.current) setCount(newCount);
-      if (onChange) onChange(newCount);
+      if (onChangeRef.current) onChangeRef.current(newCount);
     };
     onChangeCallbacks.add(cb);
 
@@ -102,7 +113,7 @@ export default function useUnreadNotifications({ onChange } = {}) {
         stopPolling();
       }
     };
-  }, [onChange]);
+  }, [enabled]);
 
   const refresh = useCallback(() => fetchCount(), []);
 

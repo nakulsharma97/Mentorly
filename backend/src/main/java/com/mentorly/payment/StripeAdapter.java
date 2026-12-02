@@ -48,12 +48,27 @@ public class StripeAdapter implements PaymentGateway {
     @Value("${app.payment.stripe.webhook-secret:" + DEFAULT_WEBHOOK_PLACEHOLDER + "}")
     private String webhookSecret;
 
+    @Value("${app.payment.stripe.connect-webhook-secret:whsec_test_connect_secret}")
+    private String connectWebhookSecret;
+
+    @Value("${app.payment.stripe.fail-on-placeholder:true}")
+    private boolean failOnPlaceholder;
+
     @PostConstruct
     void validateKeys() {
         boolean keyIsPlaceholder = secretKey == null || secretKey.isBlank()
                 || DEFAULT_KEY_PLACEHOLDER.equals(secretKey);
         boolean webhookIsPlaceholder = webhookSecret == null || webhookSecret.isBlank()
                 || DEFAULT_WEBHOOK_PLACEHOLDER.equals(webhookSecret);
+        boolean connectWebhookIsPlaceholder = connectWebhookSecret == null
+                || connectWebhookSecret.isBlank()
+                || "whsec_test_connect_secret".equals(connectWebhookSecret);
+
+        if (failOnPlaceholder
+                && (keyIsPlaceholder || webhookIsPlaceholder || connectWebhookIsPlaceholder)) {
+            throw new IllegalStateException(
+                    "Stripe secret key or webhook secrets are blank or use placeholder values");
+        }
 
         if (keyIsPlaceholder) {
             LOG.warn("⚠ Stripe secret-key is using the default/test placeholder! "
@@ -84,7 +99,7 @@ public class StripeAdapter implements PaymentGateway {
             // Stripe expects the amount in the smallest currency unit (e.g. paise
             // for INR, cents for USD) — two decimal places for the currencies
             // this platform uses. longValueExact() refuses silent rounding.
-            long amountSmallestUnit = amount.movePointRight(2).longValueExact();
+            long amountSmallestUnit = com.mentorly.common.Money.toMinorUnits(amount);
 
             PaymentIntentCreateParams params = PaymentIntentCreateParams.builder()
                     .setAmount(amountSmallestUnit)
@@ -178,7 +193,7 @@ public class StripeAdapter implements PaymentGateway {
         try {
             RefundCreateParams params = RefundCreateParams.builder()
                     .setPaymentIntent(paymentId)
-                    .setAmount(amount.movePointRight(2).longValueExact())
+                    .setAmount(com.mentorly.common.Money.toMinorUnits(amount))
                     .setReason(toRefundReason(reason))
                     .build();
 

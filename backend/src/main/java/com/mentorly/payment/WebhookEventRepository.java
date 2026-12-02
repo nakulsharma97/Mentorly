@@ -33,6 +33,27 @@ int insertIfAbsent(
         @org.springframework.data.repository.query.Param("receivedAt") java.time.OffsetDateTime receivedAt
 );
 
+@Transactional
+@org.springframework.data.jpa.repository.Modifying
+@org.springframework.data.jpa.repository.Query("""
+        UPDATE WebhookEvent e SET e.processingStatus = 'PROCESSING',
+        e.processedAt = null, e.receivedAt = :receivedAt
+        WHERE e.gateway = :gateway AND e.eventId = :eventId
+        AND e.processingStatus <> 'PROCESSED'
+        """)
+int reopenUnfinishedEvent(@org.springframework.data.repository.query.Param("gateway") String gateway,
+        @org.springframework.data.repository.query.Param("eventId") String eventId,
+        @org.springframework.data.repository.query.Param("receivedAt") OffsetDateTime receivedAt);
+
+@Transactional
+@org.springframework.data.jpa.repository.Modifying
+@org.springframework.data.jpa.repository.Query("""
+        UPDATE WebhookEvent e SET e.processingStatus = 'FAILED'
+        WHERE e.processingStatus = 'PROCESSING' AND e.receivedAt < :cutoff
+        """)
+int failStaleProcessingEvents(
+        @org.springframework.data.repository.query.Param("cutoff") OffsetDateTime cutoff);
+
 @Transactional(propagation = Propagation.REQUIRES_NEW)
 @org.springframework.data.jpa.repository.Modifying
 @org.springframework.data.jpa.repository.Query("""

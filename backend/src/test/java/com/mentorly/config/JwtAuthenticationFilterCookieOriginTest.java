@@ -78,9 +78,21 @@ class JwtAuthenticationFilterCookieOriginTest {
     }
 
     private MockHttpServletRequest cookieRequest(String method) {
-        MockHttpServletRequest request = new MockHttpServletRequest(method, "/api/v1/bookings");
+        // The cookie fallback exists for the WebSocket handshake only.
+        MockHttpServletRequest request = new MockHttpServletRequest(method, "/ws/bookings");
         request.setCookies(new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, TOKEN));
         return request;
+    }
+
+    @Test
+    void cookieIsIgnoredOnApiPaths() throws Exception {
+        // CSRF is disabled, so an httpOnly access_token cookie must never
+        // authenticate a REST call — otherwise every state-changing endpoint is a
+        // cookie-replay surface. Only /ws/** may fall back to it.
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/bookings");
+        request.setCookies(new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, TOKEN));
+
+        assertAuthenticated(request, false);
     }
 
     private boolean authenticated(MockHttpServletRequest request) throws Exception {

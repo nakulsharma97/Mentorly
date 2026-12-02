@@ -1,5 +1,6 @@
 package com.mentorly.waitlist;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
 import com.mentorly.common.ApiResponse;
@@ -37,7 +38,7 @@ public class WaitlistController {
             @AuthenticationPrincipal User learner,
             @PathVariable Long sessionId) {
         var session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Session not found"));
 
         boolean alreadyBooked = bookingRepository.existsBySessionIdAndLearnerIdAndBookingStatusIn(
                 sessionId,
@@ -75,6 +76,7 @@ public class WaitlistController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return new ApiResponse<>("Waitlist items fetched",
-                waitlistRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId(), PageRequest.of(page, Math.min(size, 50))));
+                waitlistRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId(),
+                        PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50))));
     }
 }

@@ -9,12 +9,19 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -84,11 +91,47 @@ public class GlobalExceptionHandler {
      * several columns (email, username, …).
      */
     @ExceptionHandler(DataIntegrityViolationException.class)
-    @ResponseStatus(HttpStatus.CONFLICT)
-    public ApiResponse<Map<String, Object>> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
-        LOG.warn("Constraint violation: {}", ex.getMessage());
-        return new ApiResponse<>("Request failed",
-                baseError("CONFLICT", "That value is already in use. Please choose a different one.", false));
+    public ResponseEntity<ApiResponse<Map<String, Object>>> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex) {
+        // "That value is already in use" is only true for a duplicate key. A value
+        // that is too long, a broken foreign key or a failed NOT NULL is a bad
+        // request, and telling the user to "choose a different one" (409) hid the
+        // real cause of ledger/booking write failures.
+        if (isDuplicateKey(ex)) {
+            LOG.warn("Unique constraint violation: {}", ex.getMostSpecificCause().getMessage());
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(new ApiResponse<>("Request failed",
+                            baseError("CONFLICT",
+                                    "That value is already in use. Please choose a different one.",
+                                    false)));
+        }
+        LOG.error("Data integrity violation", ex);
+        return ResponseEntity.badRequest()
+                .body(new ApiResponse<>("Request failed",
+                        baseError("BAD_REQUEST", "Invalid or too long value", false)));
+    }
+
+    private static final java.util.regex.Pattern DUPLICATE_KEY = java.util.regex.Pattern.compile(
+            "duplicate entry|duplicate key|unique index|unique constraint|primary key violation",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** A unique/primary-key conflict, as opposed to any other integrity failure. */
+    static boolean isDuplicateKey(Throwable ex) {
+        Throwable cause = ex;
+        while (cause != null) {
+            if (cause instanceof java.sql.SQLException sql) {
+                // 23000 is integrity-constraint; MySQL 1062 / H2 23505 are duplicates.
+                if (sql.getErrorCode() == 1062 || "23505".equals(sql.getSQLState())) {
+                    return true;
+                }
+            }
+            String message = cause.getMessage();
+            if (message != null && DUPLICATE_KEY.matcher(message).find()) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -120,6 +163,48 @@ public class GlobalExceptionHandler {
                         LinkedHashMap::new));
         LOG.warn("Constraint violation: {}", errors, ex);
         return ResponseEntity.badRequest().body(new ApiResponse<>("Request failed", validationBody(errors)));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Map<String, Object>> handleUnreadableMessage(HttpMessageNotReadableException ex) {
+        return new ApiResponse<>("Request failed",
+                baseError("BAD_REQUEST", "Malformed or unreadable request body", false));
+    }
+
+    @ExceptionHandler({ MissingRequestHeaderException.class, MissingServletRequestParameterException.class })
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Map<String, Object>> handleMissingRequestValue(Exception ex) {
+        return new ApiResponse<>("Request failed",
+                baseError("BAD_REQUEST", "Required request value is missing", false));
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
+    public ApiResponse<Map<String, Object>> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
+        return new ApiResponse<>("Request failed",
+                baseError("METHOD_NOT_ALLOWED", "HTTP method is not allowed for this endpoint", false));
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    @ResponseStatus(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+    public ApiResponse<Map<String, Object>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException ex) {
+        return new ApiResponse<>("Request failed",
+                baseError("UNSUPPORTED_MEDIA_TYPE", "Unsupported media type", false));
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    @ResponseStatus(HttpStatus.NOT_ACCEPTABLE)
+    public ApiResponse<Map<String, Object>> handleMediaTypeNotAcceptable(HttpMediaTypeNotAcceptableException ex) {
+        return new ApiResponse<>("Request failed",
+                baseError("NOT_ACCEPTABLE", "Requested media type is not acceptable", false));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
+    public ApiResponse<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException ex) {
+        return new ApiResponse<>("Request failed",
+                baseError("PAYLOAD_TOO_LARGE", "Uploaded file exceeds the maximum size", false));
     }
 
     @ExceptionHandler({ MethodArgumentTypeMismatchException.class, ResponseStatusException.class })

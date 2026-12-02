@@ -1,6 +1,7 @@
 package com.mentorly.chat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.messaging.DirectConversation;
@@ -86,7 +87,7 @@ public class ChatService {
             throw new IllegalArgumentException("No authenticated user");
         }
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         getBookingIfParticipant(user, bookingId);
     }
 
@@ -101,9 +102,9 @@ public class ChatService {
             throw new IllegalArgumentException("No authenticated user");
         }
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
         boolean isParticipant = conversation.getParticipantOne().getId().equals(user.getId())
                 || conversation.getParticipantTwo().getId().equals(user.getId());
         if (!isParticipant) {
@@ -149,13 +150,13 @@ public class ChatService {
     /** Returns the booking for a booking id. */
     private Booking getBookingById(Long bookingId) {
         return bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
     }
 
     /** Returns the direct conversation for a conversation id. */
     private DirectConversation getConversationById(Long conversationId) {
         return directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
     }
 
     // ── Existing public API ────────────────────────────────────────────────────
@@ -294,7 +295,7 @@ public class ChatService {
     @Transactional
     public ChatMessageView createMessage(String userEmail, Long bookingId, String content) {
         User sender = userRepository.findByEmail(userEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         Booking booking = getBookingIfParticipant(sender, bookingId);
         return toDto(saveMessage(sender, booking, content));
     }
@@ -302,14 +303,14 @@ public class ChatService {
     @Transactional(readOnly = true)
     public void ensureParticipant(String userEmail, Long bookingId) {
         User user = userRepository.findByEmail(userEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         getBookingIfParticipant(user, bookingId);
     }
 
     @Transactional
     public void markAllAsRead(Long bookingId, String readerEmail) {
         User reader = userRepository.findByEmail(readerEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         getBookingIfParticipant(reader, bookingId);
         chatMessageRepository.markAllAsReadByBookingId(bookingId, readerEmail);
     }
@@ -386,7 +387,7 @@ public class ChatService {
 
     private Booking getBookingIfParticipant(User user, Long bookingId) {
         Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
 
         boolean isLearner = booking.getLearner().getId().equals(user.getId());
         boolean isMentor = booking.getSession().getMentor().getId().equals(user.getId());
@@ -475,7 +476,7 @@ public class ChatService {
         }
 
         User target = userRepository.findById(targetUserId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         // A disabled or deleted account is not part of the marketplace: it can
         // neither be messaged nor keep a conversation it was suspended from.
@@ -530,9 +531,10 @@ public class ChatService {
         return toDirectConversationResponse(currentUser, saved);
     }
 
-    public List<DirectMessageView> listDirectMessages(User currentUser, Long conversationId) {
+    public List<DirectMessageView> listDirectMessages(User currentUser, Long conversationId,
+            OffsetDateTime before, int limit) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
 
         boolean isParticipant = conversation.getParticipantOne().getId().equals(currentUser.getId())
                 || conversation.getParticipantTwo().getId().equals(currentUser.getId());
@@ -540,8 +542,15 @@ public class ChatService {
             throw new IllegalArgumentException("Access denied");
         }
 
-        return directMessageRepository.findByConversationIdOrderByCreatedAtAsc(conversationId)
-                .stream()
+        // Newest-first query capped by `limit`, then reversed: the response is
+        // still chronological, but the scan is bounded by the page, not the history.
+        Pageable page = PageRequest.of(0, Math.min(Math.max(limit, 1), 100));
+        List<DirectMessage> messages = before == null
+                ? directMessageRepository.findByConversationIdOrderByCreatedAtDesc(conversationId, page)
+                : directMessageRepository.findByConversationIdAndCreatedAtBeforeOrderByCreatedAtDesc(
+                        conversationId, before, page);
+        Collections.reverse(messages);
+        return messages.stream()
                 .map(this::toDirectMessageView)
                 .collect(Collectors.toList());
     }
@@ -551,7 +560,7 @@ public class ChatService {
     public boolean deleteBookingMessage(User currentUser, Long bookingId, Long messageId) {
         Booking booking = getBookingIfParticipant(currentUser, bookingId);
         ChatMessage message = chatMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getBooking().getId().equals(bookingId)) {
             throw new IllegalArgumentException("Message does not belong to this booking");
         }
@@ -574,11 +583,11 @@ public class ChatService {
         }
 
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
         ensureParticipant(conversation, currentUser);
 
         DirectMessage message = directMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getConversation().getId().equals(conversationId)) {
             throw new IllegalArgumentException("Message does not belong to this conversation");
         }
@@ -631,7 +640,7 @@ public class ChatService {
 
     private DirectConversation findConversationFor(User currentUser, Long conversationId) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
         ensureParticipant(conversation, currentUser);
         return conversation;
     }
@@ -640,9 +649,9 @@ public class ChatService {
     @Transactional(readOnly = true)
     public boolean isParticipantInConversation(String userEmail, Long conversationId) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
         User user = userRepository.findByEmail(userEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         boolean isParticipant = conversation.getParticipantOne().getId().equals(user.getId())
                 || conversation.getParticipantTwo().getId().equals(user.getId());
@@ -666,7 +675,7 @@ public class ChatService {
     @Transactional
     public DirectMessageView sendDirectMessage(String senderEmail, Long conversationId, String content) {
         User sender = userRepository.findByEmail(senderEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         return doSendDirectMessage(sender, conversationId, content);
     }
 
@@ -678,7 +687,7 @@ public class ChatService {
     /** Core send logic extracted to avoid self-invocation @Transactional bypass. */
     private DirectMessageView doSendDirectMessage(User currentUser, Long conversationId, String content) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
 
         boolean isParticipant = conversation.getParticipantOne().getId().equals(currentUser.getId())
                 || conversation.getParticipantTwo().getId().equals(currentUser.getId());
@@ -771,18 +780,24 @@ public class ChatService {
     @Transactional
     public void markDirectMessagesAsRead(Long conversationId, String readerEmail) {
         userRepository.findByEmail(readerEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         isParticipantInConversation(readerEmail, conversationId);
         directMessageRepository.markAllAsReadByConversationId(conversationId, readerEmail);
     }
 
+    /**
+     * Most recent messages embedded in the conversation detail. Deep history is
+     * served by {@link #listDirectMessages} ({@code before}/{@code size}).
+     */
+    private static final int DETAIL_MESSAGE_LIMIT = 50;
+
     public DirectConversationDetail getDirectConversation(User currentUser, Long conversationId) {
-        log.info("[getDirectConversation] conversationId={}, currentUserId={}", conversationId, currentUser.getId());
+        log.debug("[getDirectConversation] conversationId={}, currentUserId={}", conversationId, currentUser.getId());
 
         DirectConversation conversation = directConversationRepository.findById(conversationId)
                 .orElseThrow(() -> {
                     log.warn("[getDirectConversation] Conversation not found by ID: {}", conversationId);
-                    return new IllegalArgumentException("Conversation not found for ID: " + conversationId);
+                    return new ResourceNotFoundException("Conversation not found for ID: " + conversationId);
                 });
 
         Long p1Id = conversation.getParticipantOne().getId();
@@ -799,15 +814,21 @@ public class ChatService {
         User participant = p1Id.equals(currentUser.getId())
                 ? conversation.getParticipantTwo()
                 : conversation.getParticipantOne();
-        log.info("[getDirectConversation] Participant resolved: id={}, name={}",
+        log.debug("[getDirectConversation] Participant resolved: id={}, name={}",
                 participant.getId(), participant.getFullName());
 
-        List<DirectMessageView> messages = directMessageRepository
-                .findByConversationIdOrderByCreatedAtAsc(conversationId)
-                .stream()
+        // Bounded like the paged loader: this endpoint used to ship the whole
+        // thread, so its payload grew with the age of the conversation. Older
+        // history comes from GET /chat/direct/{id}/messages?before=...
+        List<DirectMessage> recent = directMessageRepository
+                .findByConversationIdOrderByCreatedAtDesc(conversationId,
+                        PageRequest.of(0, DETAIL_MESSAGE_LIMIT));
+        Collections.reverse(recent);
+        List<DirectMessageView> messages = recent.stream()
                 .map(this::toDirectMessageView)
                 .collect(Collectors.toList());
-        log.debug("[getDirectConversation] Loaded {} messages for conversation {}", messages.size(), conversationId);
+        log.debug("[getDirectConversation] Loaded {} recent messages for conversation {}",
+                messages.size(), conversationId);
 
         return new DirectConversationDetail(
                 conversation.getId(),
@@ -845,7 +866,7 @@ public class ChatService {
             throw new IllegalArgumentException("You can only edit your own messages");
         }
         ChatMessage message = chatMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getBooking().getId().equals(bookingId)) {
             throw new IllegalArgumentException("Message does not belong to this booking");
         }
@@ -864,7 +885,7 @@ public class ChatService {
             throw new IllegalArgumentException("You can only edit your own messages");
         }
         DirectMessage message = directMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getConversation().getId().equals(conversationId)) {
             throw new IllegalArgumentException("Message does not belong to this conversation");
         }
@@ -878,7 +899,7 @@ public class ChatService {
      */
     private ChatMessageView findBookingMessage(Long messageId, Long bookingId) {
         ChatMessage message = chatMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getBooking().getId().equals(bookingId)) {
             throw new IllegalArgumentException("Message does not belong to this booking");
         }
@@ -918,7 +939,7 @@ public class ChatService {
      */
     private DirectMessageView findDirectMessage(Long messageId, Long conversationId) {
         DirectMessage message = directMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getConversation().getId().equals(conversationId)) {
             throw new IllegalArgumentException("Message does not belong to this conversation");
         }
@@ -931,11 +952,11 @@ public class ChatService {
     @Transactional
     public boolean deleteDirectMessage(User currentUser, Long conversationId, Long messageId) {
         DirectConversation conversation = directConversationRepository.findById(conversationId)
-                .orElseThrow(() -> new IllegalArgumentException("Conversation not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found"));
         isParticipantInConversation(currentUser.getEmail(), conversationId);
 
         DirectMessage message = directMessageRepository.findById(messageId)
-                .orElseThrow(() -> new IllegalArgumentException("Message not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found"));
         if (!message.getConversation().getId().equals(conversationId)) {
             throw new IllegalArgumentException("Message does not belong to this conversation");
         }

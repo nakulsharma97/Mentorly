@@ -1,9 +1,11 @@
 package com.mentorly.payment;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.exception.UnauthorizedException;
 import com.mentorly.notification.NotificationService;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRole;
+import com.mentorly.wallet.WalletTopUpService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -25,6 +27,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.eq;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentVerificationServiceTest {
@@ -36,7 +39,13 @@ class PaymentVerificationServiceTest {
     private PaymentRepository paymentRepository;
 
     @Mock
+    private WebhookEventRepository webhookEventRepository;
+
+    @Mock
     private NotificationService notificationService;
+
+    @Mock
+    private WalletTopUpService walletTopUpService;
 
     @InjectMocks
     private PaymentVerificationService paymentVerificationService;
@@ -138,9 +147,179 @@ class PaymentVerificationServiceTest {
     void verifyPaymentRejectsPaymentNotFound() {
         when(paymentRepository.findById(9999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
                 () -> paymentVerificationService.verifyPayment(
                         9999L, "pi_123", "sig_123", Map.of(), learner));
         assertEquals("Payment not found: 9999", ex.getMessage());
+    }
+
+    @Test
+    void capturedWebhookFallsBackToGatewayOrderId() {
+        payment.setGatewayOrderId("order_gateway_123");
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("razorpay");
+        event.setEventId("evt_capture_1");
+        when(webhookEventRepository.insertIfAbsent(eq("razorpay"), eq("evt_capture_1"),
+                eq("payment.captured"), any())).thenReturn(1);
+        when(webhookEventRepository.findByGatewayAndEventId("razorpay", "evt_capture_1"))
+                .thenReturn(Optional.of(event));
+        when(paymentRepository.findByPaymentId("pay_gateway_123")).thenReturn(Optional.empty());
+        when(paymentRepository.findByGatewayOrderId("order_gateway_123")).thenReturn(Optional.of(payment));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Payment result = paymentVerificationService.processWebhookEvent(
+                "razorpay", "payment.captured", "pay_gateway_123",
+                Map.of("id", "evt_capture_1", "data", Map.of("payment", Map.of("entity",
+                        Map.of("id", "pay_gateway_123", "order_id", "order_gateway_123")))),
+                null);
+
+        assertEquals(PaymentStatus.ESCROWED, result.getStatus());
+        assertEquals("pay_gateway_123", result.getPaymentId());
+        assertEquals("PROCESSED", event.getProcessingStatus());
+    }
+
+    @Test
+    void failureWebhookDoesNotRegressEscrowedPayment() {
+        payment.setStatus(PaymentStatus.ESCROWED);
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_late_failure");
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_late_failure"),
+                eq("payment_intent.payment_failed"), any())).thenReturn(1);
+        when(webhookEventRepository.findByGatewayAndEventId("stripe", "evt_late_failure"))
+                .thenReturn(Optional.of(event));
+        when(paymentRepository.findByPaymentId("pi_123")).thenReturn(Optional.of(payment));
+
+        Payment result = paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.payment_failed", "pi_123",
+                Map.of("id", "evt_late_failure"), null);
+
+        assertEquals(PaymentStatus.ESCROWED, result.getStatus());
+        assertEquals("PROCESSED", event.getProcessingStatus());
+        verify(paymentRepository, never()).save(any());
+    }
+
+    @Test
+    void lateFailureWebhookDoesNotDowngradeReleasedPayment() {
+        payment.setStatus(PaymentStatus.RELEASED);
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_released_failure");
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_released_failure"),
+                eq("payment_intent.payment_failed"), any())).thenReturn(1);
+        when(webhookEventRepository.findByGatewayAndEventId("stripe", "evt_released_failure"))
+                .thenReturn(Optional.of(event));
+        when(paymentRepository.findByPaymentId("pi_released")).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
+
+        Payment result = paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.payment_failed", "pi_released",
+                Map.of("id", "evt_released_failure"), null);
+
+        assertEquals(PaymentStatus.RELEASED, result.getStatus());
+        verify(paymentRepository, never()).save(any());
+        assertEquals("PROCESSED", event.getProcessingStatus());
+    }
+
+    @Test
+    void retriedEventAfterFailedAttemptIsProcessed() {
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_retry");
+        event.setProcessingStatus("FAILED");
+        // The first attempt inserted the row (0 rows inserted now) and left it FAILED.
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_retry"),
+                eq("payment_intent.succeeded"), any())).thenReturn(0);
+        when(webhookEventRepository.reopenUnfinishedEvent(eq("stripe"), eq("evt_retry"), any()))
+                .thenReturn(1);
+        when(webhookEventRepository.findByGatewayAndEventId("stripe", "evt_retry"))
+                .thenReturn(Optional.of(event));
+        when(paymentRepository.findByPaymentId("pi_retry")).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByIdWithLock(1000L)).thenReturn(Optional.of(payment));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Payment result = paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.succeeded", "pi_retry",
+                Map.of("id", "evt_retry"), null);
+
+        assertEquals(PaymentStatus.ESCROWED, result.getStatus());
+        assertEquals("PROCESSED", event.getProcessingStatus());
+    }
+
+    @Test
+    void processedEventIsSkippedAsDuplicate() {
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_done");
+        event.setProcessingStatus("PROCESSED");
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_done"),
+                eq("payment_intent.succeeded"), any())).thenReturn(0);
+        when(webhookEventRepository.reopenUnfinishedEvent(eq("stripe"), eq("evt_done"), any()))
+                .thenReturn(0);
+
+        Payment result = paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.succeeded", "pi_done",
+                Map.of("id", "evt_done"), null);
+
+        assertEquals(null, result);
+        verify(paymentRepository, never()).findByPaymentId(anyString());
+        verify(paymentRepository, never()).save(any());
+    }
+
+    @Test
+    void paymentNotFoundLeavesEventFailedForRetry() {
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_early");
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_early"),
+                eq("payment_intent.succeeded"), any())).thenReturn(1);
+        when(webhookEventRepository.findByGatewayAndEventId("stripe", "evt_early"))
+                .thenReturn(Optional.of(event));
+        when(paymentRepository.findByPaymentId("pi_early")).thenReturn(Optional.empty());
+
+        Payment result = paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.succeeded", "pi_early", Map.of("id", "evt_early"), null);
+
+        assertEquals(null, result);
+        assertEquals("FAILED", event.getProcessingStatus());
+    }
+
+    @Test
+    void topUpFailureMarksEventFailedAndPropagates() {
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_topup_boom");
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_topup_boom"),
+                eq("payment_intent.succeeded"), any())).thenReturn(1);
+        doThrow(new IllegalStateException("wallet unavailable"))
+                .when(walletTopUpService).handleWebhook(anyString(), anyString(), anyString(),
+                        any(), any(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.succeeded", "pi_topup",
+                Map.of("id", "evt_topup_boom", "data", Map.of("object", Map.of("metadata",
+                        Map.of("internal_order_id", "TOPUP_BOOM")))), null));
+
+        verify(webhookEventRepository).markFailed("stripe", "evt_topup_boom");
+    }
+
+    @Test
+    void topUpFailureWebhookCannotCreditWallet() {
+        WebhookEvent event = new WebhookEvent();
+        event.setGateway("stripe");
+        event.setEventId("evt_topup_failed");
+        when(webhookEventRepository.insertIfAbsent(eq("stripe"), eq("evt_topup_failed"),
+                eq("payment_intent.payment_failed"), any())).thenReturn(1);
+        when(webhookEventRepository.findByGatewayAndEventId("stripe", "evt_topup_failed"))
+                .thenReturn(Optional.of(event));
+
+        paymentVerificationService.processWebhookEvent(
+                "stripe", "payment_intent.payment_failed", "pi_topup",
+                Map.of("id", "evt_topup_failed", "data", Map.of("object", Map.of("metadata",
+                        Map.of("internal_order_id", "TOPUP_ABC")))), null);
+
+        verify(walletTopUpService).handleFailureWebhook("stripe", "TOPUP_ABC");
+        verify(walletTopUpService, never()).handleWebhook(any(), any(), any(), any(), any(), any(), any());
+        assertEquals("PROCESSED", event.getProcessingStatus());
     }
 }

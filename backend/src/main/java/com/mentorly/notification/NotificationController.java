@@ -1,5 +1,6 @@
 package com.mentorly.notification;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
@@ -37,7 +38,10 @@ public class NotificationController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "false") boolean unreadOnly) {
-        PageRequest pr = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
+        // Clamped like every other paged endpoint: an unclamped size pulled the
+        // whole table, and a negative page threw a 500 instead of a 400.
+        PageRequest pr = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), 100), Sort.by(Sort.Direction.DESC, "createdAt"));
         if (unreadOnly) {
             return new ApiResponse<>("Unread notifications fetched",
                     notificationRepository.findByUserIdAndReadFalseOrderByCreatedAtDesc(user.getId(), pr));
@@ -55,7 +59,7 @@ public class NotificationController {
     @PatchMapping("/{id}/read")
     public ApiResponse<AppNotification> markRead(@AuthenticationPrincipal User user, @PathVariable Long id) {
         AppNotification notification = notificationRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Notification not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Notification not found"));
 
         if (!notification.getUser().getId().equals(user.getId())) {
             throw new IllegalArgumentException("Cannot update another user's notification");
@@ -85,7 +89,7 @@ public class NotificationController {
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@AuthenticationPrincipal User user, @PathVariable Long id) {
         AppNotification notification = notificationRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Notification not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Notification not found"));
 
         if (!notification.getUser().getId().equals(user.getId())) {
             throw new IllegalArgumentException("Cannot delete another user's notification");
@@ -103,7 +107,7 @@ public class NotificationController {
     @PostMapping("/{id}/click")
     public ApiResponse<AppNotification> recordClick(@AuthenticationPrincipal User user, @PathVariable Long id) {
         AppNotification notification = notificationRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Notification not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Notification not found"));
 
         if (!notification.getUser().getId().equals(user.getId())) {
             throw new IllegalArgumentException("Cannot update another user's notification");
@@ -123,7 +127,7 @@ public class NotificationController {
     @PostMapping("/{id}/dismiss")
     public ApiResponse<AppNotification> dismiss(@AuthenticationPrincipal User user, @PathVariable Long id) {
         AppNotification notification = notificationRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Notification not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Notification not found"));
 
         if (!notification.getUser().getId().equals(user.getId())) {
             throw new IllegalArgumentException("Cannot update another user's notification");

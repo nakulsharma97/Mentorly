@@ -283,4 +283,23 @@ class SkillControllerTest {
                 .andExpect(jsonPath("$.data.content[0].name").value("Kubernetes"))
                 .andExpect(jsonPath("$.data.content[0].status").value("PENDING"));
     }
+
+    @Test
+    void myRequests_clampsInvalidPagingInsteadOfFailing() throws Exception {
+        loginAs(learnerUser);
+
+        when(skillRequestRepository.findByRequestedByIdOrderByCreatedAtDesc(10L, PageRequest.of(0, 1)))
+                .thenReturn(new PageImpl<>(List.of()));
+
+        mockMvc.perform(get("/api/v1/skills/my-requests")
+                        .param("page", "-5")
+                        .param("size", "0")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        // page -5 → 0, size 0 → 1: clamped like every other paged endpoint
+        // instead of failing with "Page index must not be less than zero".
+        verify(skillRequestRepository)
+                .findByRequestedByIdOrderByCreatedAtDesc(10L, PageRequest.of(0, 1));
+    }
 }

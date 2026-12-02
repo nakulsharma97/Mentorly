@@ -228,7 +228,7 @@ class SafetyControllerTest {
                                 {"targetType": "SESSION", "targetId": 999,
                                  "reason": "No show"}
                                 """))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.data.error").value("Session not found"));
     }
 

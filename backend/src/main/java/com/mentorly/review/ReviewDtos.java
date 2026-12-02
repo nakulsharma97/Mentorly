@@ -70,6 +70,39 @@ public final class ReviewDtos {
             int currentPage) {
     }
 
+    /** Body for a mentor reviewing a learner — the learner comes from the booking. */
+    public record CreateLearnerReviewRequest(Long bookingId, Integer rating, String comment) {
+    }
+
+    /**
+     * Public shape of a learner review. The entity used to be returned directly,
+     * serializing the mentor and learner as full user rows (email, phone,
+     * verification internals) plus the booking graph.
+     */
+    public record LearnerReviewItemResponse(
+            Long id,
+            Long bookingId,
+            com.mentorly.common.dto.UserRefDto mentor,
+            com.mentorly.common.dto.UserRefDto learner,
+            Integer rating,
+            String comment,
+            String createdAt) {
+
+        public static LearnerReviewItemResponse from(LearnerReview review) {
+            if (review == null) {
+                return null;
+            }
+            return new LearnerReviewItemResponse(
+                    review.getId(),
+                    review.getBooking() == null ? null : review.getBooking().getId(),
+                    com.mentorly.common.dto.UserRefDto.from(review.getMentor()),
+                    com.mentorly.common.dto.UserRefDto.from(review.getLearner()),
+                    review.getRating(),
+                    review.getComment(),
+                    review.getCreatedAt() == null ? null : review.getCreatedAt().toString());
+        }
+    }
+
     public record ReplyReviewRequest(String replyText) {
     }
 }

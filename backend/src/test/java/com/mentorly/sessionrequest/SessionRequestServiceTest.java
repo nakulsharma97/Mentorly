@@ -1,5 +1,6 @@
 package com.mentorly.sessionrequest;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.notification.NotificationService;
 import com.mentorly.session.SessionRepository;
@@ -19,6 +20,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import java.util.List;
 import java.util.Optional;
 
@@ -230,7 +233,7 @@ class SessionRequestServiceTest {
         when(sessionRequestRepository.findByIdAndMentorId(999L, mentor.getId()))
                 .thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> sessionRequestService.acceptRequest(mentor, 999L, null));
     }
 
@@ -309,7 +312,7 @@ class SessionRequestServiceTest {
         when(sessionRequestRepository.findByIdAndLearnerId(999L, learner.getId()))
                 .thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> sessionRequestService.cancelRequest(learner, 999L));
     }
 
@@ -370,7 +373,7 @@ class SessionRequestServiceTest {
         when(sessionRequestRepository.findByIdAndLearnerId(999L, learner.getId()))
                 .thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> sessionRequestService.replyToRequest(learner, 999L, "reply"));
     }
 
@@ -388,11 +391,11 @@ class SessionRequestServiceTest {
         replied.setReplyMessage("Thanks anyway");
         replied.setCreatedAt(OffsetDateTime.now());
 
-        when(sessionRequestRepository.findByMentorIdAndStatusOrderByCreatedAtDesc(
-                mentor.getId(), SessionRequestStatus.PENDING))
-                .thenReturn(new ArrayList<>(List.of(pendingRequest)));
-        when(sessionRequestRepository.findByMentorIdAndReplyMessageIsNotNull(mentor.getId()))
-                .thenReturn(List.of(replied));
+        // Pending and replied requests now come from ONE paged query, so the
+        // result is a bounded page instead of two lists merged in memory.
+        when(sessionRequestRepository.findMentorQueue(
+                eq(mentor.getId()), eq(SessionRequestStatus.PENDING), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(pendingRequest, replied)));
 
         List<SessionRequest> result = sessionRequestService.listPendingForMentor(mentor);
 
@@ -407,8 +410,9 @@ class SessionRequestServiceTest {
 
     @Test
     void listForLearnerReturnsAllRequests() {
-        when(sessionRequestRepository.findByLearnerIdOrderByCreatedAtDesc(learner.getId()))
-                .thenReturn(List.of(pendingRequest, acceptedRequest, declinedRequest));
+        when(sessionRequestRepository.findByLearnerIdOrderByCreatedAtDesc(
+                eq(learner.getId()), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(pendingRequest, acceptedRequest, declinedRequest)));
 
         List<SessionRequest> result = sessionRequestService.listForLearner(learner);
 

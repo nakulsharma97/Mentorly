@@ -82,6 +82,9 @@ public class TestimonialsService {
      * stale entries every 60 seconds so a missed eviction can never keep
      * old reviews visible indefinitely. (Redis entries additionally expire
      * on their configured TTL.)
+     *
+     * <p>Deliberately <em>not</em> wrapped in {@link com.mentorly.common.SchedulerLockService}:
+     * the fallback cache is per-JVM, so each instance has to clear its own copy.
      */
     @Scheduled(fixedDelayString = "60000")
     public void evictExpiredTestimonialsCache() {

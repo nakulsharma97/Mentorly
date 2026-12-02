@@ -3,6 +3,7 @@ package com.mentorly.session;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import com.mentorly.booking.BookingStatus;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -27,12 +28,17 @@ public interface SessionRepository extends JpaRepository<SkillSession, Long> {
 
     List<SkillSession> findByMentorIdAndStartTimeAfterOrderByStartTimeAsc(Long mentorId, OffsetDateTime startTime);
 
+    /** Bounded page of upcoming sessions (an active mentor's calendar is unbounded). */
+    List<SkillSession> findByMentorIdAndStartTimeAfterOrderByStartTimeAsc(Long mentorId, OffsetDateTime startTime,
+            Pageable pageable);
+
     List<SkillSession> findByMentorId(Long mentorId);
 
     /**
      * Paginated sessions for one mentor. The List overload above is kept for
      * any internal callers; the HTTP layer uses this Page variant.
      */
+    @EntityGraph(attributePaths = {"mentor", "targetLearner"})
     Page<SkillSession> findByMentorId(Long mentorId, Pageable pageable);
 
     @Query("select b.session from Booking b where b.learner.id = :learnerId order by b.createdAt desc")
@@ -125,9 +131,33 @@ public interface SessionRepository extends JpaRepository<SkillSession, Long> {
                     AND b.bookingStatus IN :activeStatuses
               )
             """)
+    @EntityGraph(attributePaths = {"mentor", "targetLearner"})
     List<SkillSession> findAvailablePublicSessionsByMentorId(@Param("mentorId") Long mentorId,
             @Param("now") OffsetDateTime now,
             @Param("activeStatuses") Collection<BookingStatus> activeStatuses);
+
+    /**
+     * Bounded page of the same query: a mentor's public catalogue has no
+     * natural limit and the profile only renders one page at a time.
+     */
+    @Query("""
+            SELECT s FROM SkillSession s
+            WHERE s.mentor.id = :mentorId
+              AND s.sessionType = com.mentorly.session.SessionType.PUBLIC
+              AND s.status NOT IN (com.mentorly.session.SessionStatus.CANCELLED,
+                                   com.mentorly.session.SessionStatus.COMPLETED)
+              AND s.startTime > :now
+              AND NOT EXISTS (
+                  SELECT b FROM Booking b
+                  WHERE b.session = s
+                    AND b.bookingStatus IN :activeStatuses
+              )
+            """)
+    @EntityGraph(attributePaths = {"mentor", "targetLearner"})
+    List<SkillSession> findAvailablePublicSessionsByMentorId(@Param("mentorId") Long mentorId,
+            @Param("now") OffsetDateTime now,
+            @Param("activeStatuses") Collection<BookingStatus> activeStatuses,
+            Pageable pageable);
 
     /**
      * Available PRIVATE sessions assigned to one learner (their “For You”
@@ -151,8 +181,31 @@ public interface SessionRepository extends JpaRepository<SkillSession, Long> {
             @Param("now") OffsetDateTime now,
             @Param("activeStatuses") Collection<BookingStatus> activeStatuses);
 
+    /** Paged form of {@link #findAvailablePrivateSessionsForLearner}. */
+    @Query("""
+            SELECT s FROM SkillSession s
+            WHERE s.sessionType = com.mentorly.session.SessionType.PRIVATE
+              AND s.targetLearner.id = :learnerId
+              AND s.status NOT IN (com.mentorly.session.SessionStatus.CANCELLED,
+                                   com.mentorly.session.SessionStatus.COMPLETED)
+              AND s.startTime > :now
+              AND NOT EXISTS (
+                  SELECT b FROM Booking b
+                  WHERE b.session = s
+                    AND b.bookingStatus IN :activeStatuses
+              )
+            """)
+    Page<SkillSession> findAvailablePrivateSessionsForLearner(@Param("learnerId") Long learnerId,
+            @Param("now") OffsetDateTime now,
+            @Param("activeStatuses") Collection<BookingStatus> activeStatuses,
+            Pageable pageable);
+
     /** All PRIVATE sessions created by one mentor (any state — for the mentor's own management view). */
+    @EntityGraph(attributePaths = {"mentor", "targetLearner"})
     List<SkillSession> findByMentorIdAndSessionType(Long mentorId, SessionType sessionType);
+
+    /** Paged form of {@link #findByMentorIdAndSessionType}. */
+    Page<SkillSession> findByMentorIdAndSessionType(Long mentorId, SessionType sessionType, Pageable pageable);
 
     /** Paginated sessions of one visibility class (admin views). */
     Page<SkillSession> findBySessionType(SessionType sessionType, Pageable pageable);

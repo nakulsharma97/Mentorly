@@ -190,7 +190,7 @@ export default function BookingFlowPage({ sessionId, onBookingComplete, onCancel
             setCreatedPayment(payment);
 
             // Step 3: Initiate checkout if the gateway response has order details
-            if (payment.gateway === 'razorpay' && payment.gatewayResponse?.id) {
+            if (payment.gateway === 'razorpay' && payment.checkout?.gatewayOrderId) {
               await initiateRazorpayCheckout(payment);
             } else if (payment.gateway === 'stripe') {
               await initiateStripeCheckout(payment);
@@ -231,8 +231,9 @@ export default function BookingFlowPage({ sessionId, onBookingComplete, onCancel
         ? await client.get(`/api/v1/payments/${paymentId}`)
         : await client.get(`/api/v1/bookings/${createdBookingId}`);
       const result = resp?.data?.data;
-      // When querying via booking endpoint, payment is nested under result.payment
-      const payStatus = paymentId ? result?.status : result?.payment?.status;
+      // The booking endpoint returns the booking read model, whose top-level
+      // paymentStatus mirrors the payment row.
+      const payStatus = paymentId ? result?.status : result?.paymentStatus;
       if (payStatus === 'ESCROWED' || payStatus === 'COMPLETED' || result?.paymentStatus === 'COMPLETED') {
         setBookingSuccessMessage(
           `Payment already confirmed! Your session with ${session?.mentor?.fullName || 'your mentor'} is all set.`,
@@ -271,7 +272,7 @@ export default function BookingFlowPage({ sessionId, onBookingComplete, onCancel
       const payment = paymentResponse?.data?.data;
       if (payment) {
         setCreatedPayment(payment);
-        if (payment.gateway === 'razorpay' && payment.gatewayResponse?.id) {
+        if (payment.gateway === 'razorpay' && payment.checkout?.gatewayOrderId) {
           await initiateRazorpayCheckout(payment);
         } else if (payment.gateway === 'stripe') {
           await initiateStripeCheckout(payment);
@@ -300,13 +301,13 @@ export default function BookingFlowPage({ sessionId, onBookingComplete, onCancel
       await loadRazorpayScript();
       razorpayLoadedRef.current = true;
 
-      const razorpayOrderId = payment.gatewayResponse?.id;
-      const amountPaise = payment.gatewayResponse?.amount || Number(payment.amount) * 100;
+      const razorpayOrderId = payment.checkout?.gatewayOrderId;
+      const amountPaise = payment.checkout?.amountMinorUnits || Number(payment.amount) * 100;
 
       const options = {
         key: razorpayKeyId,
         amount: amountPaise,
-        currency: payment.gatewayResponse?.currency || 'INR',
+        currency: payment.checkout?.currency || 'INR',
         name: 'Mentorly',
         description: `Payment for ${session?.title || 'session'} with ${session?.mentor?.fullName || 'mentor'}`,
         order_id: razorpayOrderId,
@@ -364,7 +365,7 @@ export default function BookingFlowPage({ sessionId, onBookingComplete, onCancel
    * Stores the client_secret so the <StripePaymentForm> component renders a real card input.
    */
   const initiateStripeCheckout = async (payment) => {
-    const clientSecret = payment.gatewayResponse?.client_secret;
+    const clientSecret = payment.checkout?.clientSecret;
     if (!clientSecret) {
       setBookingError('Missing Stripe client secret. Please retry.');
       return;

@@ -1,5 +1,6 @@
 package com.mentorly.mentorcertification;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.user.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -43,7 +44,7 @@ public class MentorCertificationService {
 
         MentorCertification certification = certificationRepository.findById(certificationId)
                 .filter(item -> item.getMentor().getId().equals(owner.getId()))
-                .orElseThrow(() -> new IllegalArgumentException("Certification not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Certification not found"));
 
         ensureUnique(owner, request, certificationId);
         applyFields(certification, request);
@@ -55,7 +56,7 @@ public class MentorCertificationService {
     public void delete(User owner, Long certificationId) {
         MentorCertification certification = certificationRepository.findById(certificationId)
                 .filter(item -> item.getMentor().getId().equals(owner.getId()))
-                .orElseThrow(() -> new IllegalArgumentException("Certification not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Certification not found"));
 
         certificationRepository.delete(certification);
     }

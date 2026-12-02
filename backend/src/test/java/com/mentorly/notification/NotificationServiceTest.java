@@ -1,5 +1,6 @@
 package com.mentorly.notification;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.user.User;
 import com.mentorly.user.UserRepository;
 import com.mentorly.user.UserRole;
@@ -94,7 +95,7 @@ class NotificationServiceTest {
     void notifyUserThrowsWhenUserNotFound() {
         when(userRepository.findById(999L)).thenReturn(Optional.empty());
 
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        ResourceNotFoundException ex = assertThrows(ResourceNotFoundException.class,
                 () -> notificationService.notifyUser(999L, "TEST", "Title", "Message", null));
         assertEquals("User not found", ex.getMessage());
     }

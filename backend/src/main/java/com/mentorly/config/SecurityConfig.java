@@ -55,6 +55,15 @@ public class SecurityConfig {
         @Value("${app.cors.allow-credentials:true}")
         private boolean allowCredentials;
 
+        /**
+         * Prometheus scraping is an internal integration. Leave this false (the
+         * default) so {@code /actuator/prometheus} requires an ADMIN session on
+         * top of the endpoint's own exposure setting, and set it only when the
+         * scraper authenticates at the network layer instead.
+         */
+        @Value("${app.metrics.prometheus-public:false}")
+        private boolean prometheusPublic;
+
         // Suppressed because Spring Security 6.x deprecated HttpSecurity APIs
         // are required until the project migrates to the component-based security DSL.
         @SuppressWarnings({"deprecation", "removal"})
@@ -139,8 +148,26 @@ public class SecurityConfig {
                                                                 // Razorpay payout webhook (Route/transfer events)
                                                                 .requestMatchers(HttpMethod.POST, "/api/v1/mentor/razorpay-payout/webhook")
                                                                 .permitAll()
+                                                                // Payout onboarding/status are mentor-only. The webhook
+                                                                // permitAll above is matched first, so it stays anonymous.
+                                                                .requestMatchers("/api/v1/mentor/connect/**",
+                                                                                "/api/v1/mentor/razorpay-payout/**")
+                                                                .hasAnyRole("MENTOR", "ADMIN")
+                                                                // Withdrawals pay out earned mentor money; learners
+                                                                // top up to spend, never to cash out.
+                                                                .requestMatchers(HttpMethod.POST, "/api/v1/wallet/withdraw")
+                                                                .hasAnyRole("MENTOR", "ADMIN")
+                                                // Metrics are internal: /actuator/prometheus is
+                                                // ADMIN-only unless the deployment explicitly
+                                                // opts into public scraping (network-level
+                                                // protection) via app.metrics.prometheus-public.
+                                                // It was previously permitAll, which exposed
+                                                // route names, counters and booking/payment
+                                                // rates to anyone who could reach the host.
+                                                .requestMatchers(privateMetricsMatcher())
+                                                .hasRole("ADMIN")
                                                 .requestMatchers("/api/v1/health", "/actuator/health",
-                                                                "/actuator/prometheus", "/ws/**")
+                                                                "/actuator/health/**", "/ws/**")
                                                 .permitAll()
                                                 .requestMatchers("/oauth2/**", "/login/oauth2/**").permitAll()
                                                 .requestMatchers("/api/v1/public/**")
@@ -184,6 +211,18 @@ public class SecurityConfig {
                                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                                 .addFilterAfter(maintenanceModeFilter, JwtAuthenticationFilter.class)
                                 .build();
+        }
+
+        /**
+         * Matches {@code /actuator/prometheus} while scraping is NOT explicitly
+         * public, so the ADMIN rule above applies. When the property is true the
+         * matcher never matches and the request falls through to the
+         * {@code /actuator/**} authenticated default instead of being public.
+         */
+        private org.springframework.security.web.util.matcher.RequestMatcher[] privateMetricsMatcher() {
+                return new org.springframework.security.web.util.matcher.RequestMatcher[] {
+                                request -> !prometheusPublic
+                                                && "/actuator/prometheus".equals(request.getRequestURI()) };
         }
 
         @Bean

@@ -11,6 +11,9 @@ import jakarta.validation.constraints.Future;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,6 +36,9 @@ import java.util.List;
 @RequiredArgsConstructor
 public class SessionRequestController {
 
+    /** Hard ceiling for `size` on this endpoint. */
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final SessionRequestService sessionRequestService;
     private final ProfileCompletionGuard profileCompletionGuard;
 
@@ -40,7 +46,7 @@ public class SessionRequestController {
      * Learner sends a session request to a mentor.
      */
     @PostMapping
-    public ApiResponse<SessionRequest> create(
+    public ApiResponse<com.mentorly.sessionrequest.dto.SessionRequestDto> create(
             @AuthenticationPrincipal User currentUser,
             @Valid @RequestBody CreateRequest req) {
         profileCompletionGuard.requireProfileCompleted(currentUser,
@@ -49,7 +55,8 @@ public class SessionRequestController {
                 currentUser, req.mentorId(), req.message(),
                 req.subject(), req.preferredDate(), req.preferredTime(),
                 req.preferredDuration(), req.budget());
-        return new ApiResponse<>("Session request sent", created);
+        return new ApiResponse<>("Session request sent",
+                com.mentorly.sessionrequest.dto.SessionRequestDto.from(created));
     }
 
     /**
@@ -57,70 +64,83 @@ public class SessionRequestController {
      */
     @Transactional(readOnly = true)
     @GetMapping
-    public ApiResponse<List<SessionRequest>> list(@AuthenticationPrincipal User currentUser) {
+    public ApiResponse<Page<com.mentorly.sessionrequest.dto.SessionRequestDto>> list(
+            @AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        // Bounded page size: this list used to return every request the user had
+        // ever made in one response.
+        Pageable pageable = PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         if (currentUser.getRole() == UserRole.MENTOR) {
             return new ApiResponse<>("Pending requests fetched",
-                    sessionRequestService.listPendingForMentor(currentUser));
+                    sessionRequestService.listPendingForMentor(currentUser, pageable)
+                            .map(com.mentorly.sessionrequest.dto.SessionRequestDto::from));
         }
         return new ApiResponse<>("Your requests fetched",
-                sessionRequestService.listForLearner(currentUser));
+                sessionRequestService.listForLearner(currentUser, pageable)
+                        .map(com.mentorly.sessionrequest.dto.SessionRequestDto::from));
     }
 
     /**
      * Mentor accepts a session request (with optional custom message).
      */
     @PostMapping("/{id}/accept")
-    public ApiResponse<SessionRequest> accept(
+    public ApiResponse<com.mentorly.sessionrequest.dto.SessionRequestDto> accept(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
-            @RequestBody(required = false) AcceptRequest body) {
+            @Valid @RequestBody(required = false) AcceptRequest body) {
         profileCompletionGuard.requireProfileCompleted(currentUser,
                 "Please complete your profile before accepting session requests.");
         String message = (body != null) ? body.message() : null;
         SessionRequest accepted = sessionRequestService.acceptRequest(currentUser, id, message);
-        return new ApiResponse<>("Session request accepted", accepted);
+        return new ApiResponse<>("Session request accepted",
+                com.mentorly.sessionrequest.dto.SessionRequestDto.from(accepted));
     }
 
     /**
      * Learner replies to a mentor's acceptance/decline message.
      */
     @PostMapping("/{id}/reply")
-    public ApiResponse<SessionRequest> reply(
+    public ApiResponse<com.mentorly.sessionrequest.dto.SessionRequestDto> reply(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody ReplyRequest req) {
         SessionRequest replied = sessionRequestService.replyToRequest(currentUser, id, req.message());
-        return new ApiResponse<>("Reply sent to mentor", replied);
+        return new ApiResponse<>("Reply sent to mentor",
+                com.mentorly.sessionrequest.dto.SessionRequestDto.from(replied));
     }
 
     /**
      * Learner cancels their own pending session request.
      */
     @PostMapping("/{id}/cancel")
-    public ApiResponse<SessionRequest> cancel(
+    public ApiResponse<com.mentorly.sessionrequest.dto.SessionRequestDto> cancel(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id) {
         SessionRequest cancelled = sessionRequestService.cancelRequest(currentUser, id);
-        return new ApiResponse<>("Session request cancelled", cancelled);
+        return new ApiResponse<>("Session request cancelled",
+                com.mentorly.sessionrequest.dto.SessionRequestDto.from(cancelled));
     }
 
     /**
      * Mentor declines a session request (with optional reason).
      */
     @PostMapping("/{id}/decline")
-    public ApiResponse<SessionRequest> decline(
+    public ApiResponse<com.mentorly.sessionrequest.dto.SessionRequestDto> decline(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @RequestParam(required = false) String reason) {
         SessionRequest declined = sessionRequestService.declineRequest(currentUser, id, reason);
-        return new ApiResponse<>("Session request declined", declined);
+        return new ApiResponse<>("Session request declined",
+                com.mentorly.sessionrequest.dto.SessionRequestDto.from(declined));
     }
 
     /**
      * Mentor creates a session from an accepted request (sets time, title, price, etc.)
      */
     @PostMapping("/{id}/create-session")
-    public ApiResponse<SkillSession> createSessionFromRequest(
+    public ApiResponse<com.mentorly.session.dto.SessionResponse> createSessionFromRequest(
             @AuthenticationPrincipal User currentUser,
             @PathVariable Long id,
             @Valid @RequestBody CreateSessionFromRequest req) {
@@ -134,7 +154,9 @@ public class SessionRequestController {
                 req.endTime(),
                 req.priceAmount(),
                 req.meetingLink());
-        return new ApiResponse<>("Session created from request", session);
+        // The caller just created this session, so they are its mentor.
+        return new ApiResponse<>("Session created from request",
+                com.mentorly.session.dto.SessionResponse.from(session, true));
     }
 
 /**

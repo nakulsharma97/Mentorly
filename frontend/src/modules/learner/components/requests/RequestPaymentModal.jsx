@@ -57,7 +57,7 @@ export default function RequestPaymentModal({ request, onClose, onPaid }) {
       );
       const payment = paymentRes?.data?.data;
 
-      if (!payment?.gatewayResponse?.id) {
+      if (!payment?.checkout?.gatewayOrderId) {
         setError("Payment gateway not available. Please try again.");
         return;
       }
@@ -82,11 +82,11 @@ export default function RequestPaymentModal({ request, onClose, onPaid }) {
 
       const rzpOptions = {
         key: razorpayKeyId,
-        amount: payment.gatewayResponse.amount || priceAmount * 100,
-        currency: payment.gatewayResponse.currency || "INR",
+        amount: payment.checkout?.amountMinorUnits || priceAmount * 100,
+        currency: payment.checkout?.currency || "INR",
         name: "Mentorly",
         description: `Payment for session with ${mentorName(mentor)}`,
-        order_id: payment.gatewayResponse.id,
+        order_id: payment.checkout?.gatewayOrderId,
         theme: { color: "#0f766e" },
         handler: async (response) => {
           try {

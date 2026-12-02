@@ -7,6 +7,8 @@ import Icon from "../modules/common/dashboard/Icon";
 import { normalizeSkills, skillsMatchQuery } from "../utils/skills";
 import MentorPageHero from "../modules/mentor/components/MentorPageHero";
 import BookingFlowPage from "./BookingFlowPage";
+import { buildReceiptHtml, receiptStatusColor } from "../utils/receiptHtml";
+import { cancelBookingWithFallback } from "../utils/cancelBookingRequest";
 import "./LearnerPages.css";
 import "../modules/mentor/mentor-pages.css";
 
@@ -184,66 +186,29 @@ function downloadBlob(blob, fileName) {
 }
 
 function generateSessionReceiptHtml(booking) {
+  // DOM-built (see utils/receiptHtml): session titles, mentor names and payment
+  // ids are all user/server supplied, so none of them is ever concatenated into
+  // markup.
   const session = booking?.session || {};
   const mentor = session?.mentor || {};
-  const status = String(booking?.paymentStatus || "PENDING").toUpperCase();
-  const statusColor =
-    status === "RELEASED" || status === "COMPLETED" ? "#059669"
-    : status === "ESCROWED" ? "#2563eb"
-    : status === "REFUNDED" ? "#7c3aed"
-    : status === "FAILED" ? "#dc2626" : "#92400e";
-  const paid = ["RELEASED", "COMPLETED", "ESCROWED"].includes(status);
-  const safe = (v) => String(v ?? "").replace(/[<>&"]/g, (c) => ({
-    "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;",
-  }[c]));
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><title>Receipt #${booking?.id ?? "N/A"}</title>
-<style>
-  body { font-family: 'Inter', -apple-system, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; color: #0f172a; }
-  .receipt { border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 8px 32px rgba(0,0,0,0.06); }
-  .receipt__header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 2px solid #f1f5f9; }
-  .receipt__brand { font-size: 1.2rem; font-weight: 800; color: #0f766e; }
-  .receipt__status { display: inline-flex; padding: 4px 10px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; background: ${statusColor}15; color: ${statusColor}; }
-  .receipt__title { font-size: 1.5rem; font-weight: 800; margin: 0 0 4px; }
-  .receipt__sub { color: #64748b; font-size: 0.85rem; margin: 0 0 20px; }
-  .receipt__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
-  .receipt__field { padding: 8px 0; }
-  .receipt__field-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 2px; }
-  .receipt__field-value { font-size: 0.95rem; font-weight: 600; }
-  .receipt__amount { text-align: center; padding: 20px; background: #f8fafc; border-radius: 12px; margin-bottom: 16px; }
-  .receipt__amount-value { font-size: 2.2rem; font-weight: 900; color: #0f172a; }
-  .receipt__amount-label { font-size: 0.78rem; color: #64748b; }
-  .receipt__footer { text-align: center; font-size: 0.75rem; color: #94a3b8; margin-top: 24px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
-  .receipt__divider { height: 1px; background: #e2e8f0; margin: 16px 0; }
-</style></head>
-<body>
-<div class="receipt">
-  <div class="receipt__header">
-    <div class="receipt__brand">Mentorly</div>
-    <span class="receipt__status">${status}</span>
-  </div>
-  <h1 class="receipt__title">${paid ? "Payment Receipt" : "Booking Receipt"}</h1>
-  <p class="receipt__sub">Booking #${safe(booking?.id)} · ${formatDate(booking?.createdAt)}</p>
-  <div class="receipt__amount">
-    <div class="receipt__amount-value">${formatPrice(session?.priceAmount)}</div>
-    <div class="receipt__amount-label">Total Amount</div>
-  </div>
-  <div class="receipt__grid">
-    <div class="receipt__field"><div class="receipt__field-label">Mentor</div><div class="receipt__field-value">${safe(mentor?.fullName || "Unknown")}</div></div>
-    <div class="receipt__field"><div class="receipt__field-label">Session</div><div class="receipt__field-value">${safe(session?.title || "Session")}</div></div>
-    <div class="receipt__field"><div class="receipt__field-label">Date</div><div class="receipt__field-value">${safe(formatDateTime(session?.startTime))}</div></div>
-    <div class="receipt__field"><div class="receipt__field-label">Duration</div><div class="receipt__field-value">${safe(formatDuration(session?.startTime, session?.endTime))}</div></div>
-    <div class="receipt__field"><div class="receipt__field-label">Meeting</div><div class="receipt__field-value">${safe(formatMeetingType(session))}</div></div>
-    <div class="receipt__field"><div class="receipt__field-label">Status</div><div class="receipt__field-value">${safe(String(booking?.bookingStatus || "PENDING"))}</div></div>
-  </div>
-  <div class="receipt__divider"></div>
-  <div class="receipt__footer">
-    Mentorly Platform · Generated ${new Date().toLocaleString()}<br>
-    This is a computer-generated receipt.
-  </div>
-</div>
-</body></html>`;
+  const status = String(booking?.paymentStatus || 'PENDING').toUpperCase();
+  const paid = ['RELEASED', 'COMPLETED', 'ESCROWED'].includes(status);
+
+  return buildReceiptHtml({
+    heading: paid ? 'Payment Receipt' : 'Booking Receipt',
+    subtitle: `Booking #${booking?.id ?? 'N/A'} · ${formatDate(booking?.createdAt)}`,
+    status,
+    statusColor: receiptStatusColor(status),
+    amount: formatPrice(session?.priceAmount),
+    fields: [
+      { label: 'Mentor', value: mentor?.fullName || 'Unknown' },
+      { label: 'Session', value: session?.title || 'Session' },
+      { label: 'Date', value: formatDateTime(session?.startTime) },
+      { label: 'Duration', value: formatDuration(session?.startTime, session?.endTime) },
+      { label: 'Meeting', value: formatMeetingType(session) },
+      { label: 'Status', value: String(booking?.bookingStatus || 'PENDING') },
+    ],
+  });
 }
 
 function downloadBookingReceipt(booking) {
@@ -1171,9 +1136,21 @@ export default function LearnerSessionsPage() {
     if (!booking?.id) return;
     if (!window.confirm("Cancel this session? This cannot be undone.")) return;
     try {
-      await apiPut(`/api/v1/bookings/${booking.id}/cancel`).catch(() =>
-        apiPost(`/api/v1/bookings/${booking.id}/cancel`),
-      );
+      const res = await cancelBookingWithFallback({
+        put: apiPut,
+        post: apiPost,
+        bookingId: booking.id,
+      });
+      // The backend decides the refund percentage from the cancellation window.
+      const percent = Number(res?.data?.data?.cancellationRefundPercent);
+      const message = !Number.isFinite(percent)
+        ? "Your booking has been cancelled."
+        : percent >= 100
+          ? "A full refund has been issued."
+          : percent > 0
+            ? `A ${percent}% refund has been issued; the remainder was retained as a late-cancellation fee.`
+            : "No refund is due because the cancellation was inside the cancellation window.";
+      notify?.({ type: "success", title: "Session cancelled", message });
       setRefreshKey((v) => v + 1);
     } catch (e) {
       window.console.error(e);
@@ -1200,7 +1177,7 @@ export default function LearnerSessionsPage() {
         gateway: "razorpay",
       });
       const payment = paymentRes?.data?.data;
-      if (!payment?.gatewayResponse?.id) {
+      if (!payment?.checkout?.gatewayOrderId) {
         setPaymentError("Payment gateway not available. Please try again.");
         return;
       }
@@ -1222,12 +1199,12 @@ export default function LearnerSessionsPage() {
         });
       }
 
-      const razorpayOrderId = payment.gatewayResponse.id;
-      const amountPaise = payment.gatewayResponse.amount || priceAmount * 100;
+      const razorpayOrderId = payment.checkout?.gatewayOrderId;
+      const amountPaise = payment.checkout?.amountMinorUnits || priceAmount * 100;
       const rzpOptions = {
         key: razorpayKeyId,
         amount: amountPaise,
-        currency: payment.gatewayResponse.currency || "INR",
+        currency: payment.checkout?.currency || "INR",
         name: "Mentorly",
         description: `Payment for session with ${booking?.session?.mentor?.fullName || "mentor"}`,
         order_id: razorpayOrderId,

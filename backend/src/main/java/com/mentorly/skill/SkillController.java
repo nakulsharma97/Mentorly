@@ -59,21 +59,29 @@ public class SkillController {
 
     @PostMapping
     @CacheEvict(value = "skills", key = "'all'")
-    public ApiResponse<Skill> create(@AuthenticationPrincipal User currentUser, @RequestBody Skill skill) {
+    public ApiResponse<Skill> create(@AuthenticationPrincipal User currentUser,
+            @RequestBody CreateSkillRequest req) {
         AdminUtils.ensureAdmin(currentUser);
-        if (skill == null || skill.getName() == null || skill.getName().trim().isEmpty()) {
+        // A request record, not the entity: binding the entity let a caller set
+        // columns the endpoint never validated (id, timestamps, future fields).
+        if (req == null || req.name() == null || req.name().trim().isEmpty()) {
             throw new IllegalArgumentException("Skill name is required");
         }
-        if (skill.getCategory() == null || skill.getCategory().trim().isEmpty()) {
+        if (req.category() == null || req.category().trim().isEmpty()) {
             throw new IllegalArgumentException("Skill category is required");
         }
-        String name = skill.getName().trim();
+        String name = req.name().trim();
         if (skillRepository.existsByNameIgnoreCase(name)) {
             throw new IllegalArgumentException("A skill named \"" + name + "\" already exists");
         }
+        Skill skill = new Skill();
         skill.setName(name);
-        skill.setCategory(skill.getCategory().trim());
+        skill.setCategory(req.category().trim());
         return new ApiResponse<>("Skill created", skillRepository.save(skill));
+    }
+
+    /** Body for creating a catalog skill. */
+    public record CreateSkillRequest(String name, String category) {
     }
 
     @PostMapping("/request")
@@ -114,7 +122,8 @@ public class SkillController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Page<SkillRequestDto> dtos = skillRequestRepository
-                .findByRequestedByIdOrderByCreatedAtDesc(currentUser.getId(), PageRequest.of(page, Math.min(size, 50)))
+                .findByRequestedByIdOrderByCreatedAtDesc(currentUser.getId(),
+                        PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50)))
                 .map(this::toDto);
         return new ApiResponse<>("Skill requests fetched", dtos);
     }

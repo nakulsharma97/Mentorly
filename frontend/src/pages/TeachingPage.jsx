@@ -82,8 +82,11 @@ function SessionRequestsSection({ notify, highlightRequestId, gateRequest }) {
   const loadRequests = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await client.get("/api/v1/session-requests");
-      setRequests(res?.data?.data || []);
+      const res = await client.get("/api/v1/session-requests", {
+        params: { size: 100 },
+      });
+      const payload = res?.data?.data;
+      setRequests(Array.isArray(payload) ? payload : payload?.content || []);
     } catch {
       // silently fail
     } finally {
@@ -945,6 +948,9 @@ export default function TeachingPage({ profile: profileProp, notify }) {
         sessionForm.cancellationWindowHours || 24,
       ),
       rescheduleWindowHours: Number(sessionForm.rescheduleWindowHours || 12),
+      // Stale-edit guard: the backend rejects the save if this row changed since
+      // we loaded it (another tab), instead of silently overwriting that edit.
+      version: editingSession?.version ?? null,
     };
 
     try {

@@ -117,7 +117,7 @@ class ReviewServiceRegressionTest {
         Booking booking = newCompletedBooking(learner, "Debugging async JS", null);
 
         LearnerReview saved = reviewService.createLearnerReview(
-                mentor, booking.getId(), learner.getId(), 4,
+                mentor, booking.getId(), 4,
                 "Clear explanations and a useful homework task.");
 
         assertNotNull(saved.getId(), "learner review must be persisted");
@@ -193,7 +193,7 @@ class ReviewServiceRegressionTest {
         // Learner side: same rule, driven by the batched learner-review lookup.
         Booking learnerReviewed = newCompletedBooking(secondLearner, "Mentor-side reviewed", PaymentStatus.RELEASED);
         Booking learnerOpen = newCompletedBooking(secondLearner, "Mentor-side open", PaymentStatus.RELEASED);
-        reviewService.createLearnerReview(mentor, learnerReviewed.getId(), secondLearner.getId(), 4,
+        reviewService.createLearnerReview(mentor, learnerReviewed.getId(), 4,
                 "Good participation in the session.");
 
         List<ReviewDtos.EligibleBookingResponse> forLearner =
@@ -206,7 +206,7 @@ class ReviewServiceRegressionTest {
 
     private void createLearnerReviewForNewBooking(User forLearner, int rating, String comment) {
         Booking booking = newCompletedBooking(forLearner, "Session " + UUID.randomUUID(), null);
-        reviewService.createLearnerReview(mentor, booking.getId(), forLearner.getId(), rating, comment);
+        reviewService.createLearnerReview(mentor, booking.getId(), rating, comment);
     }
 
     private Booking newCompletedBooking(User forLearner, String sessionTitle, PaymentStatus paymentStatus) {

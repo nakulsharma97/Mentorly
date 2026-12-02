@@ -3,6 +3,7 @@ package com.mentorly.safety;
 import com.mentorly.user.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -26,7 +27,9 @@ public class UserReport {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @ManyToOne(optional = false)
+    /** Not serialized — responses carry {@code reporterName}/{@code reporterEmail} summaries instead. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "reporter_id")
     private User reporter;
 
@@ -35,7 +38,8 @@ public class UserReport {
      * session and skill reports have no reported user, so this stays null
      * and {@link #targetLabel} carries the display name instead.
      */
-    @ManyToOne(optional = true)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @ManyToOne(fetch = FetchType.LAZY, optional = true)
     @JoinColumn(name = "reported_id")
     private User reported;
 
@@ -64,7 +68,7 @@ public class UserReport {
      * UserReport is returned directly by learner-facing endpoints, so the
      * assigned admin must only ever surface through the admin DTO endpoints.
      */
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "assigned_admin_id")
     @com.fasterxml.jackson.annotation.JsonIgnore
     private User assignedAdmin;

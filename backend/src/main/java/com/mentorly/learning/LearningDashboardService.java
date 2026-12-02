@@ -1,5 +1,6 @@
 package com.mentorly.learning;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
@@ -268,13 +269,13 @@ public class LearningDashboardService {
 
     private LearnerTodo requireOwnedTodo(User learner, Long todoId) {
         return learnerTodoRepository.findByIdAndLearnerId(todoId, learner.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Todo not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Todo not found"));
     }
 
     private Booking requireOwnedBooking(User learner, Long bookingId) {
         return bookingRepository.findById(bookingId)
                 .filter(b -> b.getLearner() != null && b.getLearner().getId().equals(learner.getId()))
-                .orElseThrow(() -> new IllegalArgumentException("Booking not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
     }
 
     /* ── Continue Learning (priority 1 → 4) ── */

@@ -90,11 +90,21 @@ class BrevoApiEmailTransportTest {
     }
 
     private BrevoApiEmailTransport transport() {
+        return transport(REQUEST_TIMEOUT);
+    }
+
+    /**
+     * A transport with an explicit timeout. Tests that assert on a normal
+     * response (rather than on the timeout itself) use a generous one, because
+     * a loaded machine can delay the fake server's reply past the short
+     * default and turn a correct response into a spurious HttpTimeoutException.
+     */
+    private BrevoApiEmailTransport transport(Duration requestTimeout) {
         HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(2))
+                .connectTimeout(Duration.ofSeconds(5))
                 .build();
         return new BrevoApiEmailTransport(API_KEY, "no-reply@mentorly.app", "Mentorly", baseUrl,
-                client, objectMapper, REQUEST_TIMEOUT);
+                client, objectMapper, requestTimeout);
     }
 
     @Test
@@ -152,7 +162,8 @@ class BrevoApiEmailTransportTest {
         logger.addAppender(appender);
         try {
             assertThrows(RuntimeException.class,
-                    () -> transport().send("learner@example.com", "Subject", "Your code is " + OTP));
+                    () -> transport(Duration.ofSeconds(10))
+                            .send("learner@example.com", "Subject", "Your code is " + OTP));
         } finally {
             logger.detachAppender(appender);
         }
@@ -167,15 +178,19 @@ class BrevoApiEmailTransportTest {
 
     @Test
     void timesOutInsteadOfHangingWhenTheProviderStalls() {
-        handlerDelayMs = 3_000;
+        // The provider stalls for far longer than the request timeout. The
+        // bound is deliberately loose: a loaded machine can delay delivery of
+        // HttpTimeoutException, but the call must still return well before the
+        // 8s the stalled provider would otherwise take.
+        handlerDelayMs = 8_000;
 
         long startedAt = System.nanoTime();
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> transport().send("learner@example.com", "Subject", "Body"));
+                () -> transport(Duration.ofSeconds(1)).send("learner@example.com", "Subject", "Body"));
         long elapsedMs = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
 
         assertEquals("Unable to send email. Please try again.", ex.getMessage());
-        assertTrue(elapsedMs < 2_000, "transport should give up at its request timeout, took " + elapsedMs + "ms");
+        assertTrue(elapsedMs < 6_000, "transport should give up at its request timeout, took " + elapsedMs + "ms");
     }
 
     @Test

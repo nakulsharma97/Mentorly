@@ -44,6 +44,8 @@ public class WalletTopUp {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** Never serialized: the endpoint already knows the caller, and the full user profile must not leak. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     @ManyToOne(optional = false)
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
@@ -96,5 +98,45 @@ public class WalletTopUp {
 
     public Map<String, Object> getGatewayResponse() {
         return gatewayResponse;
+    }
+
+    /**
+     * Curated gateway handoff for the checkout widget.
+     *
+     * <p>The raw gateway response map is never serialized; the browser gets only
+     * the gateway order/payment-intent id, the amount in minor units, the
+     * currency and (Stripe) the client secret — the same shape as
+     * {@link com.mentorly.payment.dto.PaymentResponse.Checkout}. Without this the
+     * wallet top-up modal had no order id and no client secret, so both gateways
+     * could not open a checkout.
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("checkout")
+    public com.mentorly.payment.dto.PaymentResponse.Checkout getCheckout() {
+        Map<String, Object> raw = gatewayResponse;
+        String orderId = raw == null || raw.get("id") == null ? null : String.valueOf(raw.get("id"));
+        if (orderId == null || orderId.isBlank()) {
+            orderId = gatewayOrderId;
+        }
+        String clientSecret = raw == null || raw.get("client_secret") == null
+                ? null
+                : String.valueOf(raw.get("client_secret"));
+
+        Long amountMinorUnits = null;
+        Object rawAmount = raw == null ? null : raw.get("amount");
+        if (rawAmount instanceof Number number) {
+            amountMinorUnits = number.longValue();
+        }
+        if (amountMinorUnits == null && amount != null) {
+            amountMinorUnits = com.mentorly.common.Money.toMinorUnits(amount);
+        }
+
+        if (orderId == null && clientSecret == null) {
+            return null;
+        }
+        return new com.mentorly.payment.dto.PaymentResponse.Checkout(
+                orderId,
+                amountMinorUnits,
+                currency == null || currency.isBlank() ? "INR" : currency,
+                clientSecret);
     }
 }

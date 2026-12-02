@@ -12,6 +12,7 @@ import {
 } from "../components/ui/SsCard";
 import TrendChart from "../modules/common/dashboard/TrendChart";
 import StripePaymentForm from "../components/StripePaymentForm";
+import { LEDGER_PAGE_PARAMS, ledgerPageEntries, ledgerPageInfo } from "../utils/walletLedger";
 import "./WalletPage.css";
 
 const TRANSACTION_TYPES = [
@@ -155,6 +156,12 @@ const downloadCsv = (rows, fileName) => {
 export default function WalletPage({ profile, notify }) {
   const [balance, setBalance] = useState(null);
   const [ledger, setLedger] = useState([]);
+  // The ledger endpoint is paged (default 20, max 100). Track how much the
+  // server actually holds so the page can offer the older entries instead of
+  // silently dropping everything past the first page.
+  const [ledgerPage, setLedgerPage] = useState(0);
+  const [ledgerTotal, setLedgerTotal] = useState(0);
+  const [ledgerLoadingMore, setLedgerLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
@@ -187,13 +194,15 @@ export default function WalletPage({ profile, notify }) {
       try {
         const [balanceResponse, ledgerResponse] = await Promise.all([
           client.get("/api/v1/wallet/balance"),
-          client.get("/api/v1/wallet/ledger"),
+          client.get("/api/v1/wallet/ledger", { params: LEDGER_PAGE_PARAMS }),
         ]);
         if (!mounted) {
           return;
         }
         setBalance(balanceResponse.data.data);
-        setLedger(ledgerResponse.data.data || []);
+        setLedger(ledgerPageEntries(ledgerResponse));
+        setLedgerTotal(ledgerPageInfo(ledgerResponse).total);
+        setLedgerPage(0);
       } catch (error) {
         notify?.({
           type: "error",
@@ -384,6 +393,32 @@ export default function WalletPage({ profile, notify }) {
     (safePayoutPage + 1) * PAYOUT_PAGE_SIZE,
   );
 
+  const handleLoadMoreLedger = async () => {
+    if (ledgerLoadingMore) return;
+    setLedgerLoadingMore(true);
+    try {
+      const nextPage = ledgerPage + 1;
+      const response = await client.get("/api/v1/wallet/ledger", {
+        params: { ...LEDGER_PAGE_PARAMS, page: nextPage },
+      });
+      const entries = ledgerPageEntries(response);
+      setLedger((previous) => [
+        ...previous,
+        ...entries.filter((entry) => !previous.some((p) => p.id === entry.id)),
+      ]);
+      setLedgerTotal(ledgerPageInfo(response).total);
+      setLedgerPage(nextPage);
+    } catch {
+      notify?.({
+        type: "error",
+        title: "Could not load older transactions",
+        message: "Please try again in a moment.",
+      });
+    } finally {
+      setLedgerLoadingMore(false);
+    }
+  };
+
   const isMentor = profile?.role === "MENTOR";
   const payoutsEnabled = isMentor && connectStatus?.payoutsEnabled === true;
 
@@ -392,10 +427,12 @@ export default function WalletPage({ profile, notify }) {
     try {
       const [balanceResponse, ledgerResponse] = await Promise.all([
         client.get("/api/v1/wallet/balance"),
-        client.get("/api/v1/wallet/ledger"),
+        client.get("/api/v1/wallet/ledger", { params: LEDGER_PAGE_PARAMS }),
       ]);
       setBalance(balanceResponse.data.data);
-      setLedger(ledgerResponse.data.data || []);
+      setLedger(ledgerPageEntries(ledgerResponse));
+      setLedgerTotal(ledgerPageInfo(ledgerResponse).total);
+      setLedgerPage(0);
       notify?.({
         type: "success",
         title: "Wallet refreshed",
@@ -540,8 +577,8 @@ export default function WalletPage({ profile, notify }) {
           document.body.appendChild(script);
         });
 
-        const razorpayOrderId = topUp?.gatewayResponse?.id;
-        const amountPaise = topUp?.gatewayResponse?.amount || Number(amount) * 100;
+        const razorpayOrderId = topUp?.checkout?.gatewayOrderId;
+        const amountPaise = topUp?.checkout?.amountMinorUnits || Number(amount) * 100;
 
         await new Promise((resolve, reject) => {
           const rzp = new window.Razorpay({
@@ -568,7 +605,7 @@ export default function WalletPage({ profile, notify }) {
         });
       } else {
         // Stripe checkout flow
-        const clientSecret = topUp?.gatewayResponse?.client_secret;
+        const clientSecret = topUp?.checkout?.clientSecret;
         if (!clientSecret) {
           throw new Error("Missing Stripe client secret");
         }
@@ -587,10 +624,12 @@ export default function WalletPage({ profile, notify }) {
       // Refresh wallet data
       const [balanceResponse, ledgerResponse] = await Promise.all([
         client.get("/api/v1/wallet/balance"),
-        client.get("/api/v1/wallet/ledger"),
+        client.get("/api/v1/wallet/ledger", { params: LEDGER_PAGE_PARAMS }),
       ]);
       setBalance(balanceResponse.data.data);
-      setLedger(ledgerResponse.data.data || []);
+      setLedger(ledgerPageEntries(ledgerResponse));
+      setLedgerTotal(ledgerPageInfo(ledgerResponse).total);
+      setLedgerPage(0);
       setTopupAmount("");
       notify?.({ type: "success", title: "Wallet topped up", message: `${formatCurrency(amount)} has been added to your wallet.` });
     } catch (err) {
@@ -803,7 +842,7 @@ export default function WalletPage({ profile, notify }) {
                       Enter card details for {formatCurrency(stripeTopUpData.amount)} top-up
                     </p>
                     <StripePaymentForm
-                      clientSecret={stripeTopUpData.topUp?.gatewayResponse?.client_secret}
+                      clientSecret={stripeTopUpData.topUp?.checkout?.clientSecret}
                       onPaymentSuccess={async (paymentIntent) => {
                         try {
                           await client.post('/api/v1/wallet/topup/verify', {
@@ -814,10 +853,12 @@ export default function WalletPage({ profile, notify }) {
                           // Refresh wallet data
                           const [balanceResponse, ledgerResponse] = await Promise.all([
                             client.get('/api/v1/wallet/balance'),
-                            client.get('/api/v1/wallet/ledger'),
+                            client.get('/api/v1/wallet/ledger', { params: LEDGER_PAGE_PARAMS }),
                           ]);
                           setBalance(balanceResponse.data.data);
-                          setLedger(ledgerResponse.data.data || []);
+                          setLedger(ledgerPageEntries(ledgerResponse));
+                          setLedgerTotal(ledgerPageInfo(ledgerResponse).total);
+                          setLedgerPage(0);
                           setTopupAmount('');
                           setStripeTopUpData(null);
                           notify?.({ type: 'success', title: 'Wallet topped up', message: `${formatCurrency(stripeTopUpData.amount)} has been added to your wallet.` });
@@ -1099,7 +1140,7 @@ export default function WalletPage({ profile, notify }) {
                       </div>
                     </td>
                   </tr>
-                ) : recentTransactions.length === 0 ? (
+                ) : filteredLedger.length === 0 ? (
                   <tr>
                     <td colSpan="5">
                       <SsEmpty
@@ -1114,7 +1155,7 @@ export default function WalletPage({ profile, notify }) {
                     </td>
                   </tr>
                 ) : (
-                  recentTransactions.map((entry) => {
+                  filteredLedger.map((entry) => {
                     const s = entry.type;
                     const badgeCls =
                       s === "EARNING" || s === "CREDIT"
@@ -1149,6 +1190,22 @@ export default function WalletPage({ profile, notify }) {
               </tbody>
             </table>
           </div>
+
+          {!loading && ledger.length < ledgerTotal && (
+            <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
+              <button
+                className="ss-btn ss-btn--secondary ss-btn--sm"
+                type="button"
+                onClick={handleLoadMoreLedger}
+                disabled={ledgerLoadingMore}
+              >
+                <SsIcon name="loader" size={16} />
+                {ledgerLoadingMore
+                  ? "Loading…"
+                  : `Load older transactions (${ledger.length} of ${ledgerTotal})`}
+              </button>
+            </div>
+          )}
         </section>
       )}
 

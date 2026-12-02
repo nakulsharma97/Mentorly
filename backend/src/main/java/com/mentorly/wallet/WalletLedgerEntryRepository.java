@@ -24,6 +24,19 @@ public interface WalletLedgerEntryRepository extends JpaRepository<WalletLedgerE
      */
     List<WalletLedgerEntry> findByUserIdOrderByCreatedAtDescIdDesc(Long userId);
 
+    /** Paged history — the ledger endpoint must not load a whole account's rows. */
+    org.springframework.data.domain.Page<WalletLedgerEntry> findByUserId(Long userId,
+                    org.springframework.data.domain.Pageable pageable);
+
+    /** Only the newest few rows (e.g. duplicate-withdrawal detection). */
+    List<WalletLedgerEntry> findTop5ByUserIdOrderByCreatedAtDescIdDesc(Long userId);
+
+    /** Sum of entries of the given types; withdrawal entries are negative. */
+    @Query("SELECT COALESCE(SUM(e.amount), 0) FROM WalletLedgerEntry e "
+            + "WHERE e.user.id = :userId AND e.type IN :types")
+    java.math.BigDecimal sumAmountByUserIdAndTypeIn(@Param("userId") Long userId,
+                    @Param("types") java.util.Collection<WalletTransactionType> types);
+
     List<WalletLedgerEntry> findByUserIdOrderByCreatedAtAscIdAsc(Long userId);
 
     /**

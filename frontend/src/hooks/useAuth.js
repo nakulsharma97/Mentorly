@@ -279,6 +279,7 @@ export function useAuthProfile({ notify }) {
 
   // Unread notification polling — delegated to shared hook
   useUnreadNotifications({
+    enabled: isLoggedIn,
     onChange: isLoggedIn ? (count) => setUnreadNotifications(count) : undefined,
   });
 
@@ -286,6 +287,13 @@ export function useAuthProfile({ notify }) {
   const lastPingRef = useRef(0);
   useEffect(() => {
     if (!isLoggedIn) return undefined;
+    // Seed the timestamp: the first interval tick is 15s away, so without this
+    // the "only ping after 60s" guard was satisfied by `0` and a ping fired on
+    // that very first tick. Seeding makes the first ping land at the 60s mark
+    // (the fourth tick) instead.
+    if (lastPingRef.current === 0) {
+      lastPingRef.current = Date.now();
+    }
 
     const pingActivity = async () => {
       const now = Date.now();

@@ -537,10 +537,11 @@ export default function ProfileSetup({
   );
 
   /* ── Autosave ── */
+  const lastAutosavedRef = useRef(null);
   useEffect(() => {
-    const interval = setInterval(() => {
-      // Autosave: only include fields that have a value to avoid overwriting
-      // previously saved data with empty strings
+    // Autosave: only include fields that have a value to avoid overwriting
+    // previously saved data with empty strings.
+    const buildPayload = () => {
       const payload = {
         skills: serializeSkillTags(skillTags),
       };
@@ -552,7 +553,27 @@ export default function ProfileSetup({
       if (form.certificates) payload.certificates = form.certificates;
       if (form.projects) payload.projects = form.projects;
       if (form.resumeUrl) payload.resumeUrl = form.resumeUrl;
-      saveProfile(payload).catch(() => {});
+      return payload;
+    };
+
+    // Baseline: the form as it is right now. Nothing is written until it
+    // changes, so an idle page no longer re-PUTs the profile every 30s.
+    if (lastAutosavedRef.current === null) {
+      lastAutosavedRef.current = JSON.stringify(buildPayload());
+    }
+
+    const interval = setInterval(() => {
+      const payload = buildPayload();
+      const serialized = JSON.stringify(payload);
+      if (serialized === lastAutosavedRef.current) {
+        return; // unchanged since the last successful autosave
+      }
+      lastAutosavedRef.current = serialized;
+      // Forget the snapshot on failure so the next tick retries the same edit
+      // instead of silently dropping it.
+      saveProfile(payload).catch(() => {
+        lastAutosavedRef.current = null;
+      });
     }, 30000);
 
     return () => clearInterval(interval);

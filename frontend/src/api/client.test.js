@@ -172,8 +172,9 @@ describe("persistAuthSession — account switching", () => {
     // Assert: Returned token is User B's
     expect(token).toBe(USER_B.token);
 
-    // Assert: localStorage now holds User B's data
-    expect(localStorage.getItem("token")).toBe(USER_B.token);
+    // Assert: access token remains memory-only
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
     // SECURITY: the refresh token must never be persisted to web storage — it
     // lives only in the httpOnly refresh_token cookie. A response body that
     // contains a refreshToken is intentionally ignored for storage.
@@ -208,7 +209,8 @@ describe("persistAuthSession — account switching", () => {
 
     // Assert: Token is stored from cookie fallback, but the refresh token is
     // still never written to web storage (cookie-only by design).
-    expect(localStorage.getItem("token")).toBe("user-a-session-cookie");
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
     expect(localStorage.getItem("refreshToken")).toBeNull();
     expect(sessionStorage.getItem("refreshToken")).toBeNull();
   });
@@ -223,11 +225,11 @@ describe("persistAuthSession — account switching", () => {
     persistAuthSession(loginResponseWithToken(USER_B));
 
     // Assert: User A's data is gone from localStorage
-    expect(localStorage.getItem("token")).not.toBe(USER_A.token);
+    expect(localStorage.getItem("token")).toBeNull();
     expect(localStorage.getItem("user")).not.toBe(USER_A.email);
 
     // Assert: Only User B's data exists (refresh token stays cookie-only)
-    expect(localStorage.getItem("token")).toBe(USER_B.token);
+    expect(localStorage.getItem("token")).toBeNull();
     expect(localStorage.getItem("refreshToken")).toBeNull();
     expect(localStorage.getItem("user")).toBe(USER_B.email);
   });
@@ -265,7 +267,7 @@ describe("persistAuthSession — account switching", () => {
     expect(localStorage.getItem("theme-preference")).toBe("dark");
 
     // Assert: Auth data is for User B
-    expect(localStorage.getItem("token")).toBe(USER_B.token);
+    expect(localStorage.getItem("token")).toBeNull();
     expect(localStorage.getItem("user")).toBe(USER_B.email);
   });
 
@@ -285,7 +287,7 @@ describe("persistAuthSession — account switching", () => {
     persistAuthSession(loginResponseWithToken(USER_A));
     expect(extractJwtUserId(getActiveAuthToken())).toBe(USER_A.id);
     expect(localStorage.getItem("user")).toBe(USER_A.email);
-    expect(localStorage.getItem("token")).toBe(USER_A.token);
+    expect(localStorage.getItem("token")).toBeNull();
   });
 
   // ── Test 7: Three-way switch (A → B → C) ──
@@ -299,7 +301,7 @@ describe("persistAuthSession — account switching", () => {
 
     persistAuthSession(loginResponseWithToken(USER_C));
     expect(extractJwtUserId(getActiveAuthToken())).toBe(USER_C.id);
-    expect(localStorage.getItem("token")).toBe(USER_C.token);
+    expect(localStorage.getItem("token")).toBeNull();
     expect(localStorage.getItem("user")).toBe(USER_C.email);
     expect(JSON.parse(localStorage.getItem("currentUser"))).toEqual({
       email: USER_C.email,
@@ -307,8 +309,7 @@ describe("persistAuthSession — account switching", () => {
     });
 
     // Ensure no trace of User A or B remains
-    expect(localStorage.getItem("token")).not.toBe(USER_A.token);
-    expect(localStorage.getItem("token")).not.toBe(USER_B.token);
+    expect(localStorage.getItem("token")).toBeNull();
   });
 });
 
@@ -391,8 +392,8 @@ describe("setAuthToken and getActiveAuthToken", () => {
   it("stores a token and retrieves it", () => {
     setAuthToken(USER_A.token);
     expect(getActiveAuthToken()).toBe(USER_A.token);
-    expect(localStorage.getItem("token")).toBe(USER_A.token);
-    expect(sessionStorage.getItem("token")).toBe(USER_A.token);
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
   });
 
   it("returns null when no token is set", () => {
@@ -424,11 +425,9 @@ describe("setAuthToken and getActiveAuthToken", () => {
 
     expect(getActiveAuthToken()).toBeNull();
 
-    // The refresh cookie AND the stored token must survive an expired access
-    // token, otherwise the 401 → /auth/refresh flow fails with 400 and the
-    // user is logged out on every expiry / page refresh.
+    // The refresh cookie survives an expired access token; no token is kept in storage.
     expect(readCookie("refresh_token")).toBe("user-refresh-cookie");
-    expect(localStorage.getItem("token")).toBe(expiredToken);
+    expect(localStorage.getItem("token")).toBeNull();
   });
 });
 
@@ -456,7 +455,8 @@ describe("persistAuthSession — edge cases", () => {
     };
     const token = persistAuthSession(partial);
     expect(token).toBe(USER_B.token);
-    expect(localStorage.getItem("token")).toBe(USER_B.token);
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
     // Optional fields should not be set
     expect(localStorage.getItem("refreshToken")).toBeNull();
     expect(localStorage.getItem("user")).toBeNull();
@@ -475,7 +475,8 @@ describe("persistAuthSession — edge cases", () => {
     };
     const token = persistAuthSession(response);
     expect(token).toBe(USER_B.token);
-    expect(localStorage.getItem("token")).toBe(USER_B.token);
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
   });
 
   it("handles a response with accessToken field instead of token", () => {
@@ -491,7 +492,8 @@ describe("persistAuthSession — edge cases", () => {
     };
     const token = persistAuthSession(response);
     expect(token).toBe(USER_B.token);
-    expect(localStorage.getItem("token")).toBe(USER_B.token);
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
   });
 
   it("returns null when neither response body nor cookies contain a token", () => {

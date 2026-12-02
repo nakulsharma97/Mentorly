@@ -106,10 +106,11 @@ function readStoredAuthToken() {
   if (typeof window === "undefined") {
     return null;
   }
-  return (
-    window.localStorage.getItem("token") ||
-    window.sessionStorage.getItem("token")
-  );
+  // Access tokens are intentionally memory/cookie-only. Remove legacy copies
+  // so upgrading an existing browser cannot leave a bearer token in storage.
+  window.localStorage.removeItem("token");
+  window.sessionStorage.removeItem("token");
+  return null;
 }
 
 function applyAuthHeader(token) {
@@ -118,31 +119,6 @@ function applyAuthHeader(token) {
     return;
   }
   client.defaults.headers.common.Authorization = `Bearer ${token}`;
-}
-
-function clearBrowserAuthCookies() {
-  if (typeof document === "undefined") {
-    return;
-  }
-  // HttpOnly cookies set by the server can't always be reliably cleared from JavaScript
-  // because document.cookie may not overwrite cookies with the HttpOnly flag in some
-  // browsers. We try multiple variants to maximize the chance, but the server-side
-  // Set-Cookie in the logout response is the authoritative clearing mechanism.
-  const cookieNames = ["access_token", "refresh_token", "accessToken", "refreshToken"];
-  const domain = window.location.hostname;
-  cookieNames.forEach((name) => {
-    // Non-secure, SameSite=Lax (dev environment)
-    document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax`;
-    // Secure, SameSite=None (production environment)
-    document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=None; Secure`;
-    // No SameSite (fallback)
-    document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
-    // With explicit domain (for subdomain-scoped cookies)
-    if (domain && domain !== "localhost") {
-      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=${domain}; SameSite=Lax`;
-      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=${domain}; SameSite=None; Secure`;
-    }
-  });
 }
 
 function clearBrowserAuthCaches() {
@@ -160,10 +136,6 @@ function clearBrowserAuthCaches() {
 export function setAuthToken(token) {
   activeAuthToken = token || null;
   if (token) {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem("token", token);
-      window.sessionStorage.setItem("token", token);
-    }
     applyAuthHeader(token);
     return;
   }
@@ -197,9 +169,9 @@ export function clearAuthSessionState(options = {}) {
   // Drop cached GET responses too: they were fetched with the previous user's
   // credentials and must never be served to the next one.
   clearGetCache();
-  if (!preserveCookies) {
-    clearBrowserAuthCookies();
-  }
+  // Server-side httpOnly cookies cannot be cleared from JavaScript — the logout
+  // endpoint's Set-Cookie is the only reliable mechanism, so nothing is attempted
+  // here. `preserveCookies` stays for callers that must not touch server state.
   clearBrowserAuthCaches();
 }
 
@@ -494,6 +466,23 @@ const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 // and spuriously log the user out).
 let activeRefreshPromise = null;
 
+/**
+ * Settle any GET piggybackers waiting on a request that will never be retried,
+ * and drop its in-flight entry. The success and retry paths clean up after
+ * themselves; the terminal 401 paths (disabled account, failed refresh) must
+ * too, otherwise concurrent identical GETs stay attached to a promise that is
+ * never resolved or rejected and their callers wait forever.
+ */
+function releaseInflightRequest(config, error) {
+  if (String(config?.method || "get").toUpperCase() !== "GET") {
+    return;
+  }
+  if (config.__rejectInflight) {
+    config.__rejectInflight(error);
+  }
+  _getInflight.delete(config.__inflightKey || getRequestKey(config));
+}
+
 client.interceptors.response.use(
   (response) => {
     const startedAt = response?.config?.metadata?.startedAt;
@@ -572,6 +561,7 @@ client.interceptors.response.use(
     // A suspended account is a terminal state: no refresh, no retry. Clear the
     // session once and let the auth layer show the message.
     if (isAccountDisabledError(error)) {
+      releaseInflightRequest(config, error);
       clearAuthSessionState();
       triggerAccountDisabled();
       return Promise.reject(error);
@@ -619,7 +609,10 @@ client.interceptors.response.use(
         };
         return client(retryConfig);
       } catch (refreshError) {
-        // Refresh failed — clear all auth state so the user sees the login screen.
+        // Refresh failed — no retry will follow, so settle the piggybackers
+        // instead of leaving them (and the in-flight entry) pending forever.
+        releaseInflightRequest(config, refreshError);
+        // Clear all auth state so the user sees the login screen.
         clearAuthSessionState();
         // A disabled account surfaces here too (the refresh call is a bare axios
         // request, so it never reaches the branch above).

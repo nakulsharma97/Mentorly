@@ -1,5 +1,6 @@
 package com.mentorly.skill;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.common.AdminUtils;
 import com.mentorly.common.ApiResponse;
 import com.mentorly.common.AuditLog;
@@ -193,7 +194,7 @@ public class SkillAdminController {
 
         Skill source = findSkill(id);
         Skill target = skillRepository.findById(request.targetSkillId())
-                .orElseThrow(() -> new IllegalArgumentException("Target skill not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Target skill not found"));
 
         if (source.getId().equals(target.getId())) {
             throw new IllegalArgumentException("Cannot merge a skill into itself");
@@ -248,7 +249,7 @@ public class SkillAdminController {
         ensureAdmin(currentUser);
 
         SkillRequest skillRequest = skillRequestRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Skill request not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Skill request not found"));
         if (skillRequest.getStatus() != SkillRequestStatus.PENDING) {
             throw new IllegalArgumentException("Skill request is already " + skillRequest.getStatus().name());
         }
@@ -299,7 +300,7 @@ public class SkillAdminController {
 
     private Skill findSkill(Long id) {
         return skillRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Skill not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Skill not found"));
     }
 
     private static Map<String, Long> groupedToMap(List<Object[]> rows) {

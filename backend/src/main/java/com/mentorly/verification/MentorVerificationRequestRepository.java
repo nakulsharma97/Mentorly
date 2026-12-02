@@ -1,5 +1,6 @@
 package com.mentorly.verification;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
@@ -13,6 +14,13 @@ public interface MentorVerificationRequestRepository extends JpaRepository<Mento
     List<MentorVerificationRequest> findByMentorIdOrderByCreatedAtDesc(Long mentorId);
 
     List<MentorVerificationRequest> findByStatusOrderByCreatedAtAsc(MentorVerificationRequestStatus status);
+
+    /** Bounded moderation queue page (the queue only ever grows). */
+    List<MentorVerificationRequest> findByStatusOrderByCreatedAtAsc(MentorVerificationRequestStatus status,
+            Pageable pageable);
+
+    /** Bounded personal history page. */
+    List<MentorVerificationRequest> findByMentorIdOrderByCreatedAtDesc(Long mentorId, Pageable pageable);
 
     Optional<MentorVerificationRequest> findFirstByMentorIdAndStatusOrderByCreatedAtDesc(
             Long mentorId, MentorVerificationRequestStatus status);

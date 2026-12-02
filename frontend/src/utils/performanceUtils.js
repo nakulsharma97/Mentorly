@@ -67,9 +67,9 @@ export const performanceMarker = (label) => {
       try {
         window.performance.measure(label, `${label}-start`, `${label}-end`);
         const measure = window.performance.getEntriesByName(label)[0];
-        if (process.env.NODE_ENV === "development") {
-          console.log(`⏱️ ${label}: ${measure.duration.toFixed(2)}ms`);
-        }
+        // No console output: this module ships to production, and the measure
+        // itself is available to the DevTools performance panel. Callers that
+        // need the number use the returned marker's measurement instead.
       } catch (e) {
         // Silently fail if measure API is not available
       }

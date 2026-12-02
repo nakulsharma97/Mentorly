@@ -1,5 +1,6 @@
 package com.mentorly.learning;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
@@ -130,7 +131,7 @@ class LearnerTaskServiceTest {
 
         User other = user(99L, "Someone Else");
         assertThatThrownBy(() -> service.setCompleted(other, created.id(), true))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("Task not found");
         // The failed update must not have persisted anything for the other user.
         assertThat(savedTasks).hasSize(1);

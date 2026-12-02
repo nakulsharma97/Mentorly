@@ -1,5 +1,6 @@
 package com.mentorly.learning;
 
+import com.mentorly.common.exception.ResourceNotFoundException;
 import com.mentorly.booking.Booking;
 import com.mentorly.booking.BookingRepository;
 import com.mentorly.booking.BookingStatus;
@@ -501,7 +502,7 @@ class LearningDashboardServiceTest {
         assertThat(renamed.done()).isTrue();
 
         assertThatThrownBy(() -> service.updateTodo(learner, 999L, null, true))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("not found");
     }
 
@@ -542,7 +543,7 @@ class LearningDashboardServiceTest {
         when(bookingRepository.findById(11L)).thenReturn(Optional.of(someoneElses));
 
         assertThatThrownBy(() -> service.getNote(learner, 11L))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("not found");
     }
 }

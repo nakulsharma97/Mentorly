@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -36,8 +37,13 @@ public class MessageRequestController {
     }
 
     @GetMapping
-    public ApiResponse<List<MessageRequestView>> listPending(@AuthenticationPrincipal User currentUser) {
-        return new ApiResponse<>("Pending requests fetched", messageRequestService.listPendingRequests(currentUser));
+    public ApiResponse<List<MessageRequestView>> listPending(@AuthenticationPrincipal User currentUser,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        // The paged overload bounds the response; the no-arg one always
+        // returned page 0, so requests past the first page were unreachable.
+        return new ApiResponse<>("Pending requests fetched",
+                messageRequestService.listPendingRequests(currentUser, page, size));
     }
 
     @PutMapping("/{id}/accept")
